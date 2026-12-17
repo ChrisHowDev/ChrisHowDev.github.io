@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Volume Rendering &amp; Clinical Tools · Christopher Howell</title>
+<meta name="description" content="Technical write-up: GPU direct volume rendering of medical data, an ear-clipping polygon cut tool and two-pass empty-space skipping, with interactive figures.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme:dark;
+    --bg:#0b0d10; --panel:#12151a; --raise:#181c23; --line:#252b34;
+    --ink:#e8ecf1; --muted:#98a2b0; --dim:#6b7584; --body:#c9d0da;
+    --accent:#45d49b; --accent2:#ffd04d; --blue:#5aa0ff; --pink:#ff5c7a; --orange:#ffa24d;
+    --mono:"IBM Plex Mono", ui-monospace, Consolas, monospace;
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html { scroll-behavior:smooth; background:var(--bg); }
+  body { font:17px/1.7 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+  nav { position:sticky; top:0; z-index:10; background:rgba(11,13,16,.88); backdrop-filter:blur(10px); border-bottom:1px solid var(--line); }
+  nav .in { max-width:1160px; margin:0 auto; padding:0 24px; height:54px; display:flex; align-items:center; justify-content:space-between; gap:16px; font-size:14px; }
+  nav .in a { color:var(--muted); } nav .in a:hover { color:var(--ink); text-decoration:none; }
+  nav .in b { color:var(--ink); font-weight:600; }
+
+  .col { max-width:760px; margin:0 auto; padding:0 24px; }
+  .wide { max-width:1100px; margin:40px auto; padding:0 24px; }
+  header.top { padding:64px 0 28px; }
+  .eyebrow { font:500 13px var(--mono); color:var(--accent); text-transform:uppercase; letter-spacing:.05em; margin-bottom:14px; }
+  h1 { font-size:clamp(32px,4.6vw,48px); line-height:1.1; letter-spacing:-.025em; font-weight:600; }
+  .sub { font-size:19px; color:var(--body); margin-top:18px; }
+  .meta { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:10px; overflow:hidden; margin-top:28px; }
+  .meta div { background:var(--panel); padding:12px 16px; font-size:14px; color:var(--body); }
+  .meta b { display:block; font:500 11.5px var(--mono); color:var(--muted); text-transform:uppercase; letter-spacing:.05em; margin-bottom:2px; }
+
+  .hero-media { display:grid; grid-template-columns:1.6fr 1fr; gap:12px; }
+  .hero-media > * { width:100%; height:100%; object-fit:cover; border-radius:10px; background:#000; display:block; }
+  .hero-media .stack { display:grid; gap:12px; }
+  .hero-media .stack img { width:100%; height:100%; object-fit:cover; border-radius:10px; min-height:0; }
+
+  .toc { border:1px solid var(--line); border-radius:10px; padding:16px 20px; background:var(--panel); margin:8px 0 8px; font-size:15px; }
+  .toc b { font:500 12px var(--mono); color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  .toc ol { margin:8px 0 0 20px; color:var(--muted); display:grid; gap:2px; }
+
+  article h2 { font-size:28px; letter-spacing:-.02em; line-height:1.2; font-weight:600; margin:72px 0 16px; padding-top:8px; }
+  article h2 .n { font:500 15px var(--mono); color:var(--accent); margin-right:10px; vertical-align:3px; }
+  article h3 { font-size:20px; font-weight:600; letter-spacing:-.01em; margin:36px 0 10px; }
+  article p { color:var(--body); margin:0 0 18px; }
+  article ul, article ol { color:var(--body); margin:0 0 18px 22px; }
+  article li { margin-bottom:6px; }
+  strong { color:var(--ink); font-weight:600; }
+  code { font:0.86em var(--mono); background:var(--raise); border:1px solid var(--line); border-radius:4px; padding:1px 5px; color:#dfe5ec; }
+  pre { font:13.5px/1.6 var(--mono); background:#0e1116; border:1px solid var(--line); border-radius:10px; padding:16px 18px; overflow:auto; margin:0 0 22px; color:#d5dce5; }
+  pre code { background:none; border:0; padding:0; font-size:inherit; }
+  pre .c { color:#6f7b8b; } pre .k { color:#7fb4ff; } pre .s { color:var(--accent2); }
+  .codecap { font:12px var(--mono); color:var(--dim); margin:-14px 0 22px; }
+  .eq { font:15px var(--mono); background:var(--panel); border-left:3px solid var(--accent); padding:12px 16px; margin:0 0 20px; color:var(--ink); border-radius:0 8px 8px 0; overflow-x:auto; }
+  .callout { border:1px solid var(--line); background:var(--panel); border-radius:10px; padding:16px 18px; margin:0 0 22px; font-size:15.5px; color:var(--body); }
+  .callout b { color:var(--accent2); font-weight:600; }
+
+  /* pipeline */
+  .pipe { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px; margin:6px 0 26px; }
+  .pipe div { flex:1 1 120px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:13.5px; color:var(--body); position:relative; }
+  .pipe div b { display:block; color:var(--ink); font-size:14px; font-weight:600; }
+  .pipe div.hl { border-color:rgba(69,212,155,.55); }
+
+  /* figures */
+  figure.fig { background:var(--panel); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  .fig-head { padding:14px 18px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; align-items:baseline; }
+  .fig-head b { font-weight:600; } .fig-head span { color:var(--muted); font-size:14px; }
+  .fig-body { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(250px,1fr); }
+  .fig-body canvas { display:block; width:100%; background:#000; touch-action:none; cursor:crosshair; }
+  .side { padding:16px 18px; border-left:1px solid var(--line); display:flex; flex-direction:column; gap:14px; font-size:14px; color:var(--body); }
+  .btns { display:flex; flex-wrap:wrap; gap:6px; }
+  button { font:500 13.5px "IBM Plex Sans", sans-serif; color:var(--ink); background:var(--raise); border:1px solid var(--line); border-radius:7px; padding:7px 12px; cursor:pointer; min-height:34px; }
+  button:hover:not(:disabled) { border-color:#3c4552; }
+  button:disabled { opacity:.4; cursor:default; }
+  button.pri { background:var(--accent); color:#06110c; border-color:var(--accent); }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--accent2); outline-offset:2px; }
+  .stats { display:grid; grid-template-columns:1fr auto; gap:3px 12px; font-size:13.5px; }
+  .stats span { color:var(--muted); } .stats b { font:500 13.5px var(--mono); text-align:right; color:var(--ink); }
+  .status { font-size:13.5px; min-height:3.2em; padding:10px 12px; border-radius:8px; background:var(--bg); border:1px solid var(--line); }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12.5px; color:var(--muted); }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+  label.row { display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:13.5px; }
+  label.row input[type=range] { flex:1; max-width:150px; accent-color:var(--accent); }
+  select { font:13.5px "IBM Plex Sans", sans-serif; background:var(--raise); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
+  .bar { height:8px; border-radius:4px; background:var(--raise); overflow:hidden; margin-top:4px; }
+  .bar i { display:block; height:100%; background:var(--accent); width:0; transition:width .15s; }
+  .bar.n i { background:var(--dim); }
+  figcaption { padding:12px 18px; border-top:1px solid var(--line); font-size:13.5px; color:var(--muted); }
+
+  .demo-link { display:flex; gap:20px; align-items:center; padding:20px 22px; border:1px solid rgba(69,212,155,.4); border-radius:12px; background:linear-gradient(135deg, rgba(69,212,155,.08), transparent 60%); margin:0 0 24px; }
+  .demo-link p { margin:0; font-size:15px; } .demo-link .btnl { flex:none; }
+  .btnl { display:inline-block; padding:9px 16px; border-radius:8px; background:var(--accent); color:#06110c; font-weight:500; font-size:14.5px; }
+  .btnl:hover { text-decoration:none; filter:brightness(1.08); }
+
+  .refs { font-size:14.5px; } .refs li { color:var(--muted); }
+  footer { border-top:1px solid var(--line); margin-top:80px; padding:36px 0 64px; font-size:14.5px; color:var(--muted); }
+  footer .col { display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+
+  @media (max-width:860px) {
+    .fig-body { grid-template-columns:1fr; }
+    .side { border-left:0; border-top:1px solid var(--line); }
+    .hero-media { grid-template-columns:1fr; }
+    .hero-media .stack { grid-template-columns:1fr 1fr; }
+    .demo-link { flex-direction:column; align-items:flex-start; }
+  }
+</style>
+</head>
+<body>
+
+<nav><div class="in"><a href="index.html">← Christopher Howell</a><span><b>Medical volume rendering</b></span><a href="grass-deep-dive.html">Grass write-up →</a></div></nav>
+
+<header class="top col">
+  <div class="eyebrow">Write-up · Professional work</div>
+  <h1>Volume rendering and clinical tools for medical data</h1>
+  <p class="sub">How a clinician's freehand lasso becomes a cut through a CT volume, and how a two-pass ray marcher avoids spending
+    samples on empty air. Both are in the interactive figures below.</p>
+  <div class="meta">
+    <div><b>Domain</b>Medical imaging (CT / MR, DICOM)</div>
+    <div><b>APIs</b>DirectX 11 · OpenGL</div>
+    <div><b>Languages</b>C++ · C# · HLSL · GLSL</div>
+    <div><b>Focus</b>Ray marching, tooling, GPU performance</div>
+  </div>
+</header>
+
+<div class="wide hero-media">
+  <video autoplay muted loop playsinline preload="metadata" poster="assets/image.png"><source src="assets/cut-crop.mp4" type="video/mp4"></video>
+  <div class="stack">
+    <img src="assets/image.png" alt="Volume-rendered head CT: skin rendered translucent red, skull shown in white beneath">
+    <img src="assets/feet.jpg" alt="Volume-rendered CT of two feet, bones visible through translucent soft tissue">
+  </div>
+</div>
+
+<div class="col">
+  <p class="codecap" style="margin-top:-24px">Captures from the production renderer. The data is anonymised, and the code samples on this page are simplified reconstructions rather than production source.</p>
+  <nav class="toc" aria-label="Contents"><b>Contents</b>
+    <ol>
+      <li><a href="#dvr">The renderer in brief</a></li>
+      <li><a href="#cut">The polygon cut tool</a></li>
+      <li><a href="#ear">Ear clipping, interactively</a></li>
+      <li><a href="#planes">From screen-space triangles to world-space planes</a></li>
+      <li><a href="#ess">Two-pass empty-space skipping</a></li>
+      <li><a href="#next">Trade-offs and next steps</a></li>
+    </ol>
+  </nav>
+</div>
+
+<article>
+<div class="col">
+
+<h2 id="dvr"><span class="n">01</span>The renderer in brief</h2>
+<p>The 3D view is a <strong>GPU direct volume renderer</strong>. A DICOM series is a stack of 2D slices. After reading it, the slices are
+  stacked into a single 3D texture. Each pixel then fires a ray into that box, samples it at regular steps, maps each sample through a
+  <strong>transfer function</strong> (density → colour and opacity) and composites the results front to back.</p>
+
+<div class="pipe">
+  <div><b>DICOM series</b>slices, spacing, orientation</div>
+  <div><b>3D texture</b>one scalar per voxel</div>
+  <div class="hl"><b>Occupancy mip</b>max per block</div>
+  <div class="hl"><b>Coarse pass</b>find occupied segments</div>
+  <div class="hl"><b>Fine pass</b>sample, cut test, TF</div>
+  <div><b>Composite</b>front-to-back</div>
+</div>
+
+<p>Front-to-back compositing accumulates colour <var>C</var> and opacity <var>A</var>. For each sample with colour <var>c</var>
+  and opacity <var>α</var>:</p>
+<div class="eq">C ← C + (1 − A) · α · c<br>A ← A + (1 − A) · α</div>
+<p>Two practical details matter here. First, opacity in a transfer function is defined for a reference step length. If the step size changes
+  (for example a coarser step while the user is rotating), each sample's opacity has to be corrected, or the volume will look thinner or thicker:</p>
+<div class="eq">α′ = 1 − (1 − α)<sup>Δs / Δs₀</sup></div>
+<p>Second, front to back means <var>A</var> only ever increases. Once it's close to 1, nothing further back can change the pixel, so
+  the ray can stop (<strong>early ray termination</strong>). Together with empty-space skipping (§5), this is one of the two standard
+  accelerations from Krüger &amp; Westermann.</p>
+<p>The data moves through both a C++ rendering core and C# tooling, and runs on <strong>DirectX 11 and OpenGL</strong>. Supporting
+  both means two shader languages, two clip-space conventions and two sets of texture-coordinate origins. The plane construction in §4 shows one
+  place where that difference matters.</p>
+
+<h2 id="cut"><span class="n">02</span>The polygon cut tool</h2>
+<p>Clinicians often need to remove anatomy that's in the way, such as the scanner table, an arm across the chest or half the skull, to see
+  what's behind it. Axis-aligned clip boxes are too crude for this. The tool I built lets the user <strong>draw any polygon on screen</strong>.
+  Everything in the volume that projects inside that polygon, at any depth, is excluded from the render.</p>
+<p>The pipeline has three stages:</p>
+<ol>
+  <li><strong>Triangulate.</strong> The lasso is an arbitrary simple polygon, often concave. Ear clipping breaks it into <var>n − 2</var> triangles.</li>
+  <li><strong>Lift to 3D.</strong> Each screen-space triangle is unprojected through the camera into a triangular <em>prism</em>
+    (a wedge of the view frustum), represented by three world-space planes.</li>
+  <li><strong>Test while marching.</strong> In the fine pass, a sample on the inner side of all three planes of any triangle is skipped.</li>
+</ol>
+<p>The reason for triangulating is that a convex region can be tested with a few dot products. A concave polygon can't: testing a
+  point against it on the GPU means a winding-number or crossing test over every edge, per sample. Splitting it into triangles turns
+  the concave problem into a <em>union of convex ones</em>, and each convex piece is just three plane tests with an early out.</p>
+
+<h2 id="ear"><span class="n">03</span>Ear clipping, interactively</h2>
+<p>An <strong>ear</strong> of a polygon is a vertex <var>b</var>, with neighbours <var>a</var> and <var>c</var>, where the
+  triangle <var>abc</var> lies entirely inside the polygon. In practice that means <var>b</var> is convex and no other vertex falls inside <var>abc</var>.
+  The <em>two ears theorem</em> (Meisters, 1975) guarantees that every simple polygon with more than three vertices has at least two ears.
+  So you can always clip one off, emit its triangle and repeat on the smaller polygon.</p>
+
+</div>
+
+<div class="wide">
+<figure class="fig" id="earFig">
+  <div class="fig-head"><b>Figure 1: Lasso cut on a CT slice</b><span>Drag to draw a freehand lasso, or click to place points (click the first point to close it)</span></div>
+  <div class="fig-body">
+    <canvas id="earCanvas" width="960" height="720" aria-label="Synthetic CT slice. Draw a polygon to triangulate it with ear clipping and cut it from the image."></canvas>
+    <div class="side">
+      <div class="btns">
+        <button id="eExample">Example lasso</button>
+        <button id="eUndo">Undo point</button>
+        <button id="eClear">Clear</button>
+      </div>
+      <div class="btns">
+        <button id="eStep" disabled>Step</button>
+        <button id="ePlay" class="pri" disabled>Play</button>
+        <button id="eAll" disabled>Finish</button>
+      </div>
+      <label class="row">Speed <input type="range" id="eSpeed" min="1" max="30" value="8"></label>
+      <label class="row"><span><input type="checkbox" id="eCut" checked disabled> Apply cut (per-pixel triangle test)</span></label>
+      <div class="status" id="eStatus">Draw a polygon on the slice to begin.</div>
+      <div class="legend">
+        <span><i style="background:var(--accent)"></i>ear: clipped</span>
+        <span><i style="background:var(--pink)"></i>blocked by a vertex</span>
+        <span><i style="background:var(--orange)"></i>reflex (concave)</span>
+      </div>
+      <div class="stats" id="eStats">
+        <span>Vertices</span><b id="sV">0</b>
+        <span>Triangles</span><b id="sT">0</b>
+        <span>Ear tests run</span><b id="sTests">0</b>
+        <span>Pixels cut</span><b id="sCut">–</b>
+        <span>Edge tests / pixel</span><b id="sEdge">–</b>
+      </div>
+    </div>
+  </div>
+  <figcaption>The slice is synthetic and procedurally generated. Each "pixel" here stands in for a ray-march sample: it is tested against every
+    triangle with three edge functions and leaves at the first triangle that contains it. The last stat shows the average cost.</figcaption>
+</figure>
+</div>
+
+<div class="col">
+<h3>The algorithm</h3>
+<pre><code><span class="c">// Simplified ear clipping. Input: simple polygon, any winding. Output: n-2 triangles.</span>
+<span class="k">std::vector</span>&lt;Tri&gt; EarClip(<span class="k">std::vector</span>&lt;Vec2&gt; P)
+{
+    <span class="k">std::vector</span>&lt;<span class="k">int</span>&gt; idx(P.size());
+    <span class="k">std::iota</span>(idx.begin(), idx.end(), 0);
+    <span class="k">if</span> (SignedArea(P) &lt; 0) <span class="k">std::reverse</span>(idx.begin(), idx.end()); <span class="c">// force one winding</span>
+
+    <span class="k">std::vector</span>&lt;Tri&gt; tris;
+    <span class="k">size_t</span> i = 0, misses = 0;
+    <span class="k">while</span> (idx.size() &gt; 3 &amp;&amp; misses &lt; idx.size())
+    {
+        <span class="k">size_t</span> n = idx.size();
+        <span class="k">int</span> a = idx[(i + n - 1) % n], b = idx[i % n], c = idx[(i + 1) % n];
+        <span class="k">float</span> turn = Cross(P[b] - P[a], P[c] - P[b]);
+
+        <span class="k">if</span> (std::abs(turn) &lt; kEps) { idx.erase(idx.begin() + i % n); misses = 0; <span class="k">continue</span>; } <span class="c">// collinear: drop</span>
+        <span class="k">bool</span> ear = turn &gt; 0 &amp;&amp; !AnyVertexInside(P, idx, a, b, c);   <span class="c">// convex and empty</span>
+        <span class="k">if</span> (ear) { tris.push_back({a, b, c}); idx.erase(idx.begin() + i % n); misses = 0; }
+        <span class="k">else</span>     { i = (i + 1) % n; ++misses; }
+    }
+    <span class="k">if</span> (idx.size() == 3) tris.push_back({idx[0], idx[1], idx[2]});
+    <span class="k">return</span> tris;
+}</code></pre>
+<p>A few details make the difference between a version that works in a demo and one that holds up on real input:</p>
+<ul>
+  <li><strong>Normalise the winding first.</strong> The shoelace formula gives the signed area. Once the polygon is forced to positive
+    area, "convex" is just <code>cross &gt; 0</code>, whether the user drew clockwise or anticlockwise, and whether screen y points up or down.</li>
+  <li><strong>Collinear and duplicate points.</strong> Freehand input produces runs of nearly collinear points and repeated samples when
+    the mouse pauses. A zero-area "ear" is dropped without emitting a triangle, and points closer than a few pixels are merged on input.</li>
+  <li><strong>Self-intersection.</strong> Ear clipping assumes a simple polygon. A lasso that crosses itself has no valid answer. Figure 1
+    rejects it, and you could also split it at the crossings.</li>
+  <li><strong>Complexity.</strong> Each ear test scans the remaining vertices, so the algorithm is O(n²). Only reflex vertices can lie inside
+    a candidate ear, so tracking that set speeds up the scan a lot. With a few hundred lasso points this is well under a millisecond, and it runs once per cut, not per frame.</li>
+</ul>
+
+<h2 id="planes"><span class="n">04</span>From screen-space triangles to world-space planes</h2>
+<p>A screen-space triangle covers the set of pixels whose rays should lose their samples. Extruded through the camera, it sweeps out a
+  triangular prism: a wedge of the frustum for a perspective camera, or a straight prism for an orthographic one. A convex prism with
+  open ends is the intersection of the three half-spaces bounded by its side planes, so a sample <var>p</var> is cut when</p>
+<div class="eq">n₀·p + d₀ ≥ 0 &nbsp;∧&nbsp; n₁·p + d₁ ≥ 0 &nbsp;∧&nbsp; n₂·p + d₂ ≥ 0</div>
+<p>Each side plane contains one triangle edge and the view direction. To build it, unproject both edge endpoints to the near plane and one of them to the
+  far plane. Those three points span the plane. The same construction works for perspective and orthographic cameras, because
+  the depth direction is taken from the projection itself rather than assumed. The third vertex of the triangle decides which way the normal faces.</p>
+
+<pre><code><span class="c">// Screen-space triangle (pixels) → three inward-facing world-space planes.</span>
+Vec3 Unproject(Vec2 px, <span class="k">float</span> ndcZ, <span class="k">const</span> Mat4&amp; invViewProj, Vec2 viewport)
+{
+    Vec4 ndc(px.x / viewport.x * 2 - 1, 1 - px.y / viewport.y * 2, ndcZ, 1);
+    Vec4 w = invViewProj * ndc;
+    <span class="k">return</span> Vec3(w) / w.w;
+}
+
+<span class="k">std::array</span>&lt;Plane, 3&gt; PrismPlanes(<span class="k">const</span> Vec2 tri[3], <span class="k">const</span> Camera&amp; cam)
+{
+    <span class="k">const float</span> zNear = cam.api == Api::D3D11 ? 0.0f : -1.0f;  <span class="c">// clip-space depth differs per API</span>
+    Vec3 nearP[3], farP[3];
+    <span class="k">for</span> (<span class="k">int</span> i = 0; i &lt; 3; ++i) {
+        nearP[i] = Unproject(tri[i], zNear, cam.invViewProj, cam.viewport);
+        farP[i]  = Unproject(tri[i], 1.0f,  cam.invViewProj, cam.viewport);
+    }
+    <span class="k">std::array</span>&lt;Plane, 3&gt; planes;
+    <span class="k">for</span> (<span class="k">int</span> e = 0; e &lt; 3; ++e) {
+        Vec3 a = nearP[e], b = nearP[(e + 1) % 3], af = farP[e];
+        Vec3 n = Normalize(Cross(b - a, af - a));
+        <span class="k">float</span> d = -Dot(n, a);
+        <span class="k">if</span> (Dot(n, nearP[(e + 2) % 3]) + d &lt; 0) { n = -n; d = -d; } <span class="c">// face the opposite vertex</span>
+        planes[e] = { n, d };
+    }
+    <span class="k">return</span> planes;
+}</code></pre>
+
+<p>Because the planes are built once, from the camera at the moment of the cut, and stored in world space, the cut stays attached
+  to the anatomy. When the clinician orbits afterwards, the removed region turns with the data, like a cookie-cutter channel
+  through the volume, as in the video at the top. Before upload, the planes can be moved into the volume's texture space with the
+  inverse-transpose of the model matrix, so the shader tests the same coordinates it samples with.</p>
+
+<pre><code><span class="c">// HLSL, simplified. Planes uploaded as float4(n, d), three per triangle.</span>
+<span class="k">bool</span> IsCut(float3 p)
+{
+    [loop] <span class="k">for</span> (uint t = 0; t &lt; cutTriCount; ++t)
+    {
+        float4 e0 = cutPlanes[t * 3 + 0], e1 = cutPlanes[t * 3 + 1], e2 = cutPlanes[t * 3 + 2];
+        <span class="k">if</span> (dot(e0.xyz, p) + e0.w &gt;= 0 &amp;&amp;
+            dot(e1.xyz, p) + e1.w &gt;= 0 &amp;&amp;
+            dot(e2.xyz, p) + e2.w &gt;= 0) <span class="k">return true</span>;   <span class="c">// inside one triangle's prism</span>
+    }
+    <span class="k">return false</span>;
+}</code></pre>
+<p class="callout"><b>Budget note.</b> At three <code>float4</code>s per triangle, a 64 KB D3D11 constant buffer holds about 1,365 triangles.
+  That's plenty for hand-drawn cuts, but it's also why the lasso is simplified on input. Very large or accumulated cut sets belong in a structured buffer instead.</p>
+
+<h2 id="ess"><span class="n">05</span>Two-pass empty-space skipping</h2>
+<p>Medical volumes are mostly air. In a typical head CT, the space around the patient takes up most of the bounding box, and with a
+  bone-only transfer function much of what's left is invisible too. A naive ray marcher pays full price for all of it. The fix is
+  to march twice: a cheap coarse pass works out <em>where</em> each ray needs samples, and the fine pass samples only there.</p>
+
+<h3>The max mipmap</h3>
+<p>The volume is divided into blocks (8³ voxels by default), and each block stores the <strong>maximum</strong> density inside it. The
+  max is taken over a one-voxel border as well, because trilinear filtering means a sample near a block's edge blends in voxels from the
+  neighbouring block. Without the border, the coarse pass could call a block empty while a filtered sample inside it is visible.</p>
+<p>Storing the max density rather than an occupied/empty bit is deliberate. The visibility threshold comes from the transfer function,
+  which clinicians change constantly. With max values, the threshold is just a uniform compared in the shader, so dragging a TF control
+  never forces a rebuild. Only changing the block size does.</p>
+<p>The max is separable, so the mipmap is built in three 1D passes (x, then y, then z). Each pass shrinks one axis by <var>B</var>,
+  so the build reads about 1.4 values per voxel for <var>B</var> = 8. Scanning each block's full (<var>B</var>+2)³ neighbourhood would read about 2, and the
+  three-pass version is also simple, cache-friendly loops:</p>
+<pre><code><span class="c">// From the demo: three separable 1-D max passes, each block covering [cB-1, (c+1)B].</span>
+<span class="k">const</span> span = (c, n) =&gt; [Math.max(0, c * B - 1), Math.min(n - 1, (c + 1) * B)];
+<span class="k">for</span> (z…) <span class="k">for</span> (y…) <span class="k">for</span> (c = 0; c &lt; cx; c++) {          <span class="c">// pass 1: x</span>
+  <span class="k">const</span> [x0, x1] = span(c, nx);
+  <span class="k">let</span> m = 0; <span class="k">for</span> (x = x0; x &lt;= x1; x++) m = Math.max(m, src[row + x]);
+  a[out + c] = m;
+}
+<span class="c">// pass 2 reduces a[] along y, pass 3 reduces along z → one max per block</span></code></pre>
+
+<h3>Coarse pass → segments → fine pass</h3>
+<p>The coarse pass walks the block grid with a 3D DDA (Amanatides &amp; Woo), stepping from one block boundary to the next, so every block the ray
+  crosses is read exactly once. Entering an occupied block opens a segment, and entering an empty one closes it. The fine pass then
+  marches the full-resolution volume only inside the segments, with early ray termination. Both passes run in the same shader invocation, so
+  the segment list stays in registers or local memory and nothing goes through a render target in between.</p>
+<p>The result is <strong>conservative</strong>. Every visible sample still lies inside some segment, so the image is identical to the naive
+  march. The cost is some wasted fine samples: a ray that clips the empty corner of an occupied block still gets a segment, because the
+  mipmap only says that something visible is <em>somewhere</em> in the block. Smaller blocks give tighter segments but need more coarse steps,
+  and Figure 2 lets you see that trade-off directly.</p>
+</div>
+
+<div class="wide">
+<figure class="fig" id="essFig">
+  <div class="fig-head"><b>Figure 2: Empty-space skipping in 2D</b><span>Drag the yellow eye or the white aim handle. Change the threshold and block size.</span></div>
+  <div class="fig-body">
+    <canvas id="essCanvas" width="960" height="960" aria-label="A 2D head-like density field with a block grid. A ray is cast from a draggable eye; occupied segments and samples are drawn along it."></canvas>
+    <div class="side">
+      <label class="row">Visibility threshold <input type="range" id="xThr" min="0.05" max="0.85" step="0.01" value="0.25"></label>
+      <label class="row">Block size
+        <select id="xBlock"><option value="4">4 voxels</option><option value="8" selected>8 voxels</option><option value="16">16 voxels</option><option value="32">32 voxels</option></select>
+      </label>
+      <label class="row"><span><input type="checkbox" id="xOcc" checked> Show occupied blocks</span></label>
+      <label class="row"><span><input type="checkbox" id="xSamples" checked> Show fine samples</span></label>
+      <div>
+        <b style="font-weight:600">This ray</b>
+        <div class="stats" style="margin-top:6px">
+          <span>Naive samples</span><b id="xNaive">–</b>
+          <span>Coarse steps</span><b id="xCoarse">–</b>
+          <span>Fine samples</span><b id="xFine">–</b>
+          <span>Segments</span><b id="xSegs">–</b>
+        </div>
+        <div class="bar n" title="naive"><i id="xBarN" style="width:100%"></i></div>
+        <div class="bar" title="two-pass"><i id="xBarS"></i></div>
+      </div>
+      <div>
+        <b style="font-weight:600">Whole view</b> <span style="color:var(--muted)">(512 rays fanned from the eye)</span>
+        <div class="stats" style="margin-top:6px">
+          <span>Naive total</span><b id="xvN">–</b>
+          <span>Two-pass total</span><b id="xvS">–</b>
+          <span>Work saved</span><b id="xvSave" style="color:var(--accent)">–</b>
+        </div>
+      </div>
+      <div class="legend">
+        <span><i style="background:rgba(90,160,255,.7)"></i>occupied block</span>
+        <span><i style="background:var(--blue);opacity:.45"></i>block visited</span>
+        <span><i style="background:var(--accent)"></i>segment</span>
+        <span><i style="background:var(--accent2)"></i>fine sample</span>
+      </div>
+    </div>
+  </div>
+  <figcaption>128² synthetic field, fine step = ½ voxel. Occupancy uses the same max-with-border rule as the 3D demo. Coarse steps are counted as samples
+    too: they're texture reads, just much cheaper ones. Push the threshold up to see a bone-only view, where the skipping pays off most.</figcaption>
+</figure>
+</div>
+
+<div class="wide">
+<figure class="fig">
+  <a href="raymarching.html"><img src="assets/raymarching-comparison.jpg" alt="Side-by-side debug view of the same rays: naive ray marching takes 4,930 samples, two-pass empty-space skipping takes 949 for the same image" style="display:block;width:100%" loading="lazy"></a>
+  <figcaption>The 3D demo on the head phantom. Both halves trace the same rays from the main camera. Without skipping, every ray samples the full
+    volume until it turns opaque: 4,930 samples. With two-pass skipping, 730 coarse steps find the segments and 219 fine samples fill them: 949 in total,
+    5.2× fewer, for an identical image.</figcaption>
+</figure>
+</div>
+
+<div class="col">
+<div class="demo-link">
+  <p>The full 3D version races a naive ray march against the two-pass method on chest and head CT phantoms, an angiogram, a bonsai and
+    your own <code>.raw</code> volumes. A debug camera shows every ray's coarse and fine samples.</p>
+  <a class="btnl" href="raymarching.html">Open the 3D demo →</a>
+</div>
+
+<h2 id="next"><span class="n">06</span>Trade-offs and next steps</h2>
+<p>Some of these are deliberate trade-offs, and some are where I'd take the work next:</p>
+<ul>
+  <li><strong>Cut per ray, not per sample.</strong> Each prism is convex, so clipping the ray against it (Cyrus–Beck) gives an
+    interval <var>[t<sub>in</sub>, t<sub>out</sub>]</var> in a few dot products. Subtracting those intervals from the coarse-pass segments
+    would move the cut entirely out of the inner loop, and it fits the segment structure the fine pass already uses.</li>
+  <li><strong>Bake cuts into occupancy.</strong> A block that lies entirely inside a cut prism is effectively empty, so the coarse pass could skip it as well.</li>
+  <li><strong>Adaptive block sizes.</strong> A hierarchy of max mipmaps (as in SparseLeap or octree-based schemes) lets rays take big
+    steps through large empty regions and small steps near surfaces, with no single block size to tune.</li>
+  <li><strong>Gradient and lighting cost.</strong> Shaded volume rendering needs gradients (six extra fetches per sample with central
+    differences), so every skipped sample saves seven fetches, not one. That makes skipping worth even more on lit presets.</li>
+</ul>
+
+<h3>References</h3>
+<ol class="refs">
+  <li>J. Krüger, R. Westermann. <em>Acceleration Techniques for GPU-based Volume Rendering.</em> IEEE Visualization, 2003.</li>
+  <li>K. Engel, M. Hadwiger, J. Kniss, C. Rezk-Salama, D. Weiskopf. <em>Real-Time Volume Graphics.</em> A K Peters, 2006.</li>
+  <li>J. Amanatides, A. Woo. <em>A Fast Voxel Traversal Algorithm for Ray Tracing.</em> Eurographics, 1987.</li>
+  <li>G. H. Meisters. <em>Polygons Have Ears.</em> American Mathematical Monthly, 1975.</li>
+  <li>D. Eberly. <em>Triangulation by Ear Clipping.</em> Geometric Tools, 2002.</li>
+  <li>M. Hadwiger et al. <em>SparseLeap: Efficient Empty Space Skipping for Large-Scale Volume Rendering.</em> IEEE TVCG, 2018.</li>
+</ol>
+</div>
+</article>
+
+<footer><div class="col"><a href="index.html">← Back to portfolio</a><span><a href="raymarching.html">3D ray marching demo</a> · <a href="grass-deep-dive.html">Grass write-up</a></span></div></footer>
+
+<script>
+/* ===================================================================
+   Shared helpers
+   =================================================================== */
+const $ = id => document.getElementById(id);
+function hash2(x, y) { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); }
+function canvasPoint(cv, e) {
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * cv.width, y: (e.clientY - r.top) / r.height * cv.height, scale: cv.width / r.width };
+}
+
+/* ===================================================================
+   Figure 1: synthetic CT slice + ear clipping cut
+   =================================================================== */
+(() => {
+  const cv = $('earCanvas'), ctx = cv.getContext('2d');
+  const SW = 320, SH = 240, K = cv.width / SW;          // slice resolution, canvas scale
+  const dens = new Float32Array(SW * SH);
+
+  // --- procedural chest slice (Hounsfield-ish 0..1 after windowing)
+  const ell = (u, v, cx, cy, rx, ry) => ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2;
+  for (let y = 0; y < SH; y++) for (let x = 0; x < SW; x++) {
+    const u = (x - SW / 2) / (SW * 0.42), v = (y - SH * 0.47) / (SH * 0.40);
+    let d = 0.0;
+    const body = ell(u, v, 0, 0, 1, 1);
+    if (body < 1) {
+      d = 0.46;
+      if (body > 0.80) d = 0.36;                 // subcutaneous fat
+      if (body > 0.96) d = 0.56;                 // skin
+      const lL = ell(u, v, -0.43, -0.04, 0.33, 0.56), lR = ell(u, v, 0.43, -0.04, 0.31, 0.55);
+      if (lL < 1 || lR < 1) d = 0.06 + 0.12 * Math.max(0, Math.sin(x * 0.9 + Math.sin(y * 0.4) * 3) * Math.sin(y * 0.7)) ** 6;
+      if (ell(u, v, 0.08, 0.06, 0.27, 0.25) < 1) d = 0.55;        // heart
+      if (ell(u, v, 0.12, 0.08, 0.12, 0.11) < 1) d = 0.66;        // contrast chamber
+      if (ell(u, v, -0.06, 0.52, 0.075, 0.09) < 1) d = 0.64;      // aorta
+      if (ell(u, v, 0, 0.66, 0.13, 0.16) < 1) d = 0.94;           // vertebra
+      if (ell(u, v, 0, 0.66, 0.05, 0.06) < 1) d = 0.42;           // canal
+      if (ell(u, v, 0, -0.9, 0.08, 0.06) < 1) d = 0.9;            // sternum
+      for (let k = 0; k < 16; k++) {                               // ribs
+        const a = -Math.PI / 2 + (k + 0.5) / 16 * Math.PI * 2;
+        if (Math.abs(Math.sin(a)) > 0.95 && Math.cos(a) < 0) continue;
+        const rx = Math.cos(a) * 0.86, ry = Math.sin(a) * 0.86;
+        if (ell(u, v, rx, ry, 0.06, 0.045) < 1) d = 0.92;
+      }
+    }
+    if (v > 1.12 && v < 1.2 && Math.abs(u) < 1.2) d = 0.62;       // scanner table
+    d += (hash2(x, y) - 0.5) * 0.05;
+    dens[y * SW + x] = Math.min(1, Math.max(0, d));
+  }
+
+  const off = document.createElement('canvas'); off.width = SW; off.height = SH;
+  const octx = off.getContext('2d'), img = octx.createImageData(SW, SH);
+  const mask = new Uint8Array(SW * SH);
+
+  function paintSlice() {
+    for (let i = 0; i < SW * SH; i++) {
+      const g = Math.pow(dens[i], 1.1) * 255;
+      const o = i * 4;
+      if (mask[i]) { img.data[o] = 10 + g * 0.06; img.data[o + 1] = 12; img.data[o + 2] = 16; }
+      else { img.data[o] = g; img.data[o + 1] = g; img.data[o + 2] = g * 1.02; }
+      img.data[o + 3] = 255;
+    }
+    octx.putImageData(img, 0, 0);
+  }
+
+  // --- polygon state
+  let pts = [], closed = false, run = null, state = null, tests = 0, playing = false, timer = 0;
+  const EPS = 1e-6;
+
+  const area = P => { let s = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; s += a.x * b.y - b.x * a.y; } return s / 2; };
+  const cross = (a, b, c) => (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+  const edgeF = (a, b, p) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+  const inTri = (p, a, b, c) => edgeF(a, b, p) >= 0 && edgeF(b, c, p) >= 0 && edgeF(c, a, p) >= 0;
+
+  function segX(p1, p2, p3, p4) {
+    const d1 = edgeF(p3, p4, p1), d2 = edgeF(p3, p4, p2), d3 = edgeF(p1, p2, p3), d4 = edgeF(p1, p2, p4);
+    return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
+  }
+  function isSimple(P) {
+    const n = P.length;
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      if (j === i + 1 || (i === 0 && j === n - 1)) continue;
+      if (segX(P[i], P[(i + 1) % n], P[j], P[(j + 1) % n])) return false;
+    }
+    return true;
+  }
+
+  // Generator: yields each ear test so the figure can animate it.
+  function* earClip(P) {
+    let idx = P.map((_, i) => i);
+    if (area(P) < 0) idx.reverse();              // positive area ⇒ convex ⇔ cross > 0 (y-down or y-up)
+    const tris = [];
+    let i = 0, misses = 0;
+    while (idx.length > 3) {
+      const n = idx.length;
+      if (misses > n) { yield { idx, tris, fail: true }; return; }
+      const ia = idx[(i + n - 1) % n], ib = idx[i % n], ic = idx[(i + 1) % n];
+      const a = P[ia], b = P[ib], c = P[ic];
+      const t = cross(a, b, c);
+      let status, hit = -1;
+      if (Math.abs(t) < EPS) status = 'degenerate';
+      else if (t < 0) status = 'reflex';
+      else {
+        for (const j of idx) {
+          if (j === ia || j === ib || j === ic) continue;
+          if (inTri(P[j], a, b, c)) { hit = j; break; }
+        }
+        status = hit >= 0 ? 'blocked' : 'ear';
+      }
+      tests++;
+      yield { idx: idx.slice(), tris: tris.slice(), cand: [ia, ib, ic], status, hit };
+      if (status === 'ear' || status === 'degenerate') {
+        if (status === 'ear') tris.push([ia, ib, ic]);
+        idx.splice(i % n, 1); misses = 0;
+        if (i >= idx.length) i = 0;
+      } else { i = (i + 1) % n; misses++; }
+    }
+    tris.push(idx.slice());
+    yield { idx, tris, done: true };
+  }
+
+  function applyMask(tris) {
+    mask.fill(0);
+    if (!tris || !$('eCut').checked) { $('sCut').textContent = '–'; $('sEdge').textContent = '–'; return; }
+    const T = tris.map(t => t.map(k => pts[k]));
+    // per-triangle bounding boxes: a cheap reject the GPU version would get from a coarse mask
+    let cut = 0, edgeTests = 0;
+    const p = { x: 0, y: 0 };
+    for (let y = 0; y < SH; y++) for (let x = 0; x < SW; x++) {
+      p.x = x + 0.5; p.y = y + 0.5;
+      for (const [a, b, c] of T) {
+        edgeTests++;
+        if (edgeF(a, b, p) < 0) continue;
+        edgeTests++;
+        if (edgeF(b, c, p) < 0) continue;
+        edgeTests++;
+        if (edgeF(c, a, p) < 0) continue;
+        mask[y * SW + x] = 1; cut++; break;
+      }
+    }
+    $('sCut').textContent = cut.toLocaleString() + ' (' + (100 * cut / (SW * SH)).toFixed(1) + '%)';
+    $('sEdge').textContent = (edgeTests / (SW * SH)).toFixed(2);
+  }
+
+  const HUES = [158, 200, 45, 280, 20, 120, 330, 240];
+  function draw() {
+    paintSlice();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(off, 0, 0, cv.width, cv.height);
+    ctx.save(); ctx.scale(K, K);
+    const lw = 1 / K;
+
+    // triangles so far
+    if (state && state.tris) {
+      state.tris.forEach((t, i) => {
+        const [a, b, c] = t.map(k => pts[k]);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.closePath();
+        ctx.fillStyle = `hsla(${HUES[i % HUES.length]},80%,60%,${$('eCut').checked && state.done ? 0.10 : 0.22})`; ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1.2 * lw; ctx.stroke();
+      });
+    }
+    // polygon outline (remaining polygon if clipping)
+    const ring = state && state.idx && !state.done ? state.idx.map(k => pts[k]) : pts;
+    if (ring.length) {
+      ctx.beginPath(); ring.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+      if (closed) ctx.closePath();
+      ctx.strokeStyle = '#ffd04d'; ctx.lineWidth = 2.4 * lw; ctx.stroke();
+    }
+    // candidate ear
+    if (state && state.cand) {
+      const [a, b, c] = state.cand.map(k => pts[k]);
+      const col = { ear: '#45d49b', blocked: '#ff5c7a', reflex: '#ffa24d', degenerate: '#98a2b0' }[state.status];
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.closePath();
+      ctx.fillStyle = col + '55'; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 2.6 * lw; ctx.stroke();
+      ctx.beginPath(); ctx.arc(b.x, b.y, 5 * lw * 2, 0, 7); ctx.fillStyle = col; ctx.fill();
+      if (state.hit >= 0) {
+        const h = pts[state.hit];
+        ctx.beginPath(); ctx.arc(h.x, h.y, 9 * lw * 2, 0, 7); ctx.strokeStyle = '#ff5c7a'; ctx.lineWidth = 2 * lw; ctx.stroke();
+      }
+    }
+    // vertices
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      ctx.beginPath(); ctx.arc(p.x, p.y, (i === 0 && !closed ? 4.5 : 2.6) * lw * 2, 0, 7);
+      ctx.fillStyle = i === 0 && !closed ? '#ffd04d' : '#fff'; ctx.fill();
+    }
+    ctx.restore();
+    $('sV').textContent = pts.length;
+    $('sT').textContent = state && state.tris ? state.tris.length : 0;
+    $('sTests').textContent = tests;
+  }
+
+  function setStatus(s) { $('eStatus').innerHTML = s; }
+  function setButtons() {
+    const ready = closed && run && !(state && (state.done || state.fail));
+    $('eStep').disabled = !ready; $('ePlay').disabled = !ready; $('eAll').disabled = !ready;
+    $('ePlay').textContent = playing ? 'Pause' : 'Play';
+    $('eCut').disabled = !(state && state.done);
+    $('eUndo').disabled = closed || !pts.length;
+  }
+
+  function describe(s) {
+    if (s.fail) return 'No ear found in a full pass. The polygon is degenerate.';
+    if (s.done) return `<b>Done.</b> ${pts.length} vertices → ${s.tris.length} triangles${s.tris.length === pts.length - 2 ? ' (n − 2, as expected)' : ` (${pts.length - 2 - s.tris.length} collinear point(s) dropped)`}. ` +
+      ($('eCut').checked ? 'The cut is applied with the per-pixel prism test.' : 'Tick “Apply cut” to mask the slice.') +
+      ' Click the slice to start a new lasso.';
+    const [a, b, c] = s.cand;
+    if (s.status === 'ear') return `<span style="color:var(--accent)">Ear at vertex ${b}</span>: convex, and no other vertex is inside triangle (${a}, ${b}, ${c}). Clip it.`;
+    if (s.status === 'blocked') return `<span style="color:var(--pink)">Vertex ${b} is convex but blocked</span>: vertex ${s.hit} is inside the candidate triangle. Move on.`;
+    if (s.status === 'reflex') return `<span style="color:var(--orange)">Vertex ${b} is reflex</span> (interior angle &gt; 180°), so it can't be an ear.`;
+    return `Vertex ${b} is collinear with its neighbours. Drop it without emitting a triangle.`;
+  }
+
+  function advance() {
+    if (!run) return;
+    const r = run.next();
+    if (r.done) return;
+    state = r.value;
+    if (state.done || state.fail) { stop(); applyMask(state.done ? state.tris : null); }
+    setStatus(describe(state));
+    draw(); setButtons();
+  }
+  function stop() { playing = false; clearInterval(timer); setButtons(); }
+  function play() {
+    if (playing) return stop();
+    playing = true; setButtons();
+    const tick = () => { advance(); if (!playing) return; timer = setTimeout(tick, 1000 / +$('eSpeed').value); };
+    tick();
+  }
+
+  function closePoly() {
+    if (pts.length < 3) return;
+    if (!isSimple(pts)) {
+      setStatus('<span style="color:var(--pink)">This lasso crosses itself.</span> Ear clipping needs a simple polygon. Clear it and draw again.');
+      closed = true; run = null; state = null; draw(); setButtons(); return;
+    }
+    closed = true; tests = 0; state = null; mask.fill(0);
+    run = earClip(pts);
+    setStatus(`Closed: ${pts.length} vertices, winding ${area(pts) > 0 ? 'positive' : 'negative (reversed internally)'}. Press <b>Play</b> or <b>Step</b> to start clipping ears.`);
+    draw(); setButtons();
+  }
+  function reset() { stop(); pts = []; closed = false; run = null; state = null; tests = 0; mask.fill(0); $('sCut').textContent = '–'; $('sEdge').textContent = '–'; setStatus('Draw a polygon on the slice to begin.'); draw(); setButtons(); }
+
+  // --- input: click to place, or drag for a freehand lasso
+  let drag = null;
+  cv.addEventListener('pointerdown', e => {
+    if (closed) reset();
+    const p = canvasPoint(cv, e), s = { x: p.x / K, y: p.y / K };
+    if (pts.length >= 3 && Math.hypot(s.x - pts[0].x, s.y - pts[0].y) < 10 * p.scale / K) { closePoly(); return; }
+    cv.setPointerCapture(e.pointerId);
+    drag = { moved: 0, last: s };
+    pts.push(s); draw(); setButtons();
+    setStatus(`${pts.length} point${pts.length > 1 ? 's' : ''}. Keep clicking, or click the yellow first point to close.`);
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const p = canvasPoint(cv, e), s = { x: p.x / K, y: p.y / K };
+    const d = Math.hypot(s.x - drag.last.x, s.y - drag.last.y);
+    if (d > 7) { drag.moved += d; drag.last = s; pts.push(s); draw(); }   // merge points closer than ~7 px on input
+  });
+  cv.addEventListener('pointerup', () => {
+    if (!drag) return;
+    const freehand = drag.moved > 30; drag = null;
+    if (freehand && pts.length >= 3) closePoly();
+  });
+
+  $('eClear').onclick = reset;
+  $('eUndo').onclick = () => { pts.pop(); draw(); setButtons(); };
+  $('eStep').onclick = () => { stop(); advance(); };
+  $('ePlay').onclick = play;
+  $('eAll').onclick = () => { stop(); let guard = 0; while (run && !(state && (state.done || state.fail)) && guard++ < 1e5) { const r = run.next(); if (r.done) break; state = r.value; } applyMask(state && state.done ? state.tris : null); setStatus(describe(state)); draw(); setButtons(); };
+  $('eCut').onchange = () => { applyMask(state && state.done ? state.tris : null); draw(); };
+  $('eExample').onclick = () => {
+    reset();
+    // a concave lasso around the left lung and part of the ribs
+    const raw = [[62,52],[118,40],[150,62],[140,96],[112,104],[128,132],[150,150],[134,188],[96,200],[70,178],[86,148],[58,130],[40,96]];
+    pts = raw.map(([x, y]) => ({ x, y }));
+    closePoly();
+  };
+
+  reset();
+})();
+
+/* ===================================================================
+   Figure 2: 2D empty-space skipping
+   =================================================================== */
+(() => {
+  const cv = $('essCanvas'), ctx = cv.getContext('2d');
+  const N = 128, STEP = 0.5;
+  const W0 = -30, W1 = N + 30, S = cv.width / (W1 - W0);       // world (voxel) range drawn
+  const toPx = v => (v - W0) * S, toW = px => px / S + W0;
+  const dens = new Float32Array(N * N);
+
+  // head-like slice: scalp, skull ring, brain, ventricles, a vessel, nose
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const u = (x - N / 2 + 0.5) / (N * 0.40), v = (y - N / 2 + 0.5) / (N * 0.46);
+    const r = Math.hypot(u, v * 1.0);
+    let d = 0;
+    if (r < 1.0) d = 0.22;                                 // scalp / soft tissue
+    if (r < 0.93) d = 0.9;                                 // skull
+    if (r < 0.83) d = 0.38 + 0.06 * Math.sin(x * 0.4) * Math.sin(y * 0.33);   // brain
+    if (Math.hypot((u + 0.18) / 0.10, (v + 0.05) / 0.28) < 1 || Math.hypot((u - 0.18) / 0.10, (v + 0.05) / 0.28) < 1) d = 0.12; // ventricles
+    if (Math.hypot(u - 0.35, v - 0.25) < 0.07) d = 0.7;   // contrast-filled vessel
+    if (Math.hypot(u / 0.16, (v + 1.04) / 0.14) < 1) d = 0.3;               // nose
+    d += (hash2(x * 1.3, y * 0.7) - 0.5) * 0.04;
+    dens[y * N + x] = Math.max(0, Math.min(1, d));
+  }
+
+  let B = 8, C = N / B, occ = null;
+  function buildOcc() {                                     // separable max with 1-voxel border
+    C = Math.ceil(N / B);
+    const span = c => [Math.max(0, c * B - 1), Math.min(N - 1, (c + 1) * B)];
+    const a = new Float32Array(C * N);
+    for (let y = 0; y < N; y++) for (let c = 0; c < C; c++) {
+      const [x0, x1] = span(c); let m = 0;
+      for (let x = x0; x <= x1; x++) m = Math.max(m, dens[y * N + x]);
+      a[y * C + c] = m;
+    }
+    occ = new Float32Array(C * C);
+    for (let cy = 0; cy < C; cy++) { const [y0, y1] = span(cy);
+      for (let cx = 0; cx < C; cx++) { let m = 0; for (let y = y0; y <= y1; y++) m = Math.max(m, a[y * C + cx]); occ[cy * C + cx] = m; } }
+  }
+
+  const off = document.createElement('canvas'); off.width = N; off.height = N;
+  const octx = off.getContext('2d'), img = octx.createImageData(N, N);
+  function paintField(thr) {
+    for (let i = 0; i < N * N; i++) {
+      const d = dens[i], vis = d >= thr;
+      const g = vis ? 70 + 185 * Math.min(1, (d - thr) / Math.max(0.05, 1 - thr) * 1.3) : d * 60;
+      img.data[i * 4] = g; img.data[i * 4 + 1] = vis ? g * 0.93 : g; img.data[i * 4 + 2] = vis ? g * 0.86 : g * 1.1; img.data[i * 4 + 3] = 255;
+    }
+    octx.putImageData(img, 0, 0);
+  }
+
+  function rayBox(o, d) {
+    let t0 = -Infinity, t1 = Infinity;
+    for (const k of ['x', 'y']) {
+      if (Math.abs(d[k]) < 1e-9) { if (o[k] < 0 || o[k] > N) return null; continue; }
+      let a = (0 - o[k]) / d[k], b = (N - o[k]) / d[k];
+      if (a > b) [a, b] = [b, a];
+      t0 = Math.max(t0, a); t1 = Math.min(t1, b);
+    }
+    t0 = Math.max(t0, 0);
+    return t1 > t0 ? [t0, t1] : null;
+  }
+
+  // DDA over the block grid; returns visited blocks and occupied segments
+  function march(o, d, thr, keep) {
+    const hit = rayBox(o, d);
+    if (!hit) return { naive: 0, coarse: 0, fine: 0, segs: [], blocks: [] };
+    const [tn, tf] = hit;
+    const naive = Math.ceil((tf - tn) / STEP);
+    let t = tn;
+    const p = { x: o.x + d.x * (t + 1e-4), y: o.y + d.y * (t + 1e-4) };
+    let cx = Math.min(C - 1, Math.max(0, Math.floor(p.x / B))), cy = Math.min(C - 1, Math.max(0, Math.floor(p.y / B)));
+    const sx = Math.sign(d.x), sy = Math.sign(d.y);
+    const nxB = (cx + (sx > 0 ? 1 : 0)) * B, nyB = (cy + (sy > 0 ? 1 : 0)) * B;
+    let tMx = sx ? (nxB - o.x) / d.x : Infinity, tMy = sy ? (nyB - o.y) / d.y : Infinity;
+    const dTx = sx ? B / Math.abs(d.x) : Infinity, dTy = sy ? B / Math.abs(d.y) : Infinity;
+    const segs = [], blocks = [];
+    let coarse = 0, open = -1;
+    while (t < tf && cx >= 0 && cy >= 0 && cx < C && cy < C) {
+      coarse++;
+      const full = occ[cy * C + cx] >= thr;
+      if (keep) blocks.push([cx, cy, full]);
+      if (full && open < 0) open = t;
+      if (!full && open >= 0) { segs.push([open, t]); open = -1; }
+      if (tMx < tMy) { t = tMx; tMx += dTx; cx += sx; } else { t = tMy; tMy += dTy; cy += sy; }
+    }
+    if (open >= 0) segs.push([open, Math.min(t, tf)]);
+    let fine = 0; for (const [a, b] of segs) fine += Math.ceil((Math.min(b, tf) - a) / STEP);
+    return { naive, coarse, fine, segs, blocks, tn, tf };
+  }
+
+  const eye = { x: -22, y: 30 }, aim = { x: 70, y: 66 };
+  let thr = 0.25;
+
+  function fanStats() {
+    // 512 rays from the eye through points on a line perpendicular to the view axis, spanning the volume
+    const cx = N / 2, cy = N / 2, ax = cx - eye.x, ay = cy - eye.y, L = Math.hypot(ax, ay);
+    const px = -ay / L, py = ax / L;
+    let n = 0, s = 0;
+    for (let i = 0; i < 512; i++) {
+      const k = (i / 511 - 0.5) * N * 1.5;
+      const tx = cx + px * k, ty = cy + py * k, dx = tx - eye.x, dy = ty - eye.y, l = Math.hypot(dx, dy);
+      const r = march(eye, { x: dx / l, y: dy / l }, thr, false);
+      n += r.naive; s += r.coarse + r.fine;
+    }
+    $('xvN').textContent = n.toLocaleString();
+    $('xvS').textContent = s.toLocaleString();
+    $('xvSave').textContent = n ? (100 * (1 - s / n)).toFixed(1) + '%' : '–';
+  }
+
+  function draw() {
+    paintField(thr);
+    ctx.fillStyle = '#05070a'; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(off, toPx(0), toPx(0), N * S, N * S);
+
+    // blocks
+    const bs = B * S;
+    if ($('xOcc').checked) {
+      ctx.fillStyle = 'rgba(90,160,255,.16)';
+      for (let y = 0; y < C; y++) for (let x = 0; x < C; x++) if (occ[y * C + x] >= thr) ctx.fillRect(toPx(x * B), toPx(y * B), bs, bs);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= C; i++) { const v = toPx(Math.min(N, i * B)); ctx.moveTo(v, toPx(0)); ctx.lineTo(v, toPx(N)); ctx.moveTo(toPx(0), v); ctx.lineTo(toPx(N), v); }
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.strokeRect(toPx(0), toPx(0), N * S, N * S);
+
+    const dx = aim.x - eye.x, dy = aim.y - eye.y, l = Math.hypot(dx, dy) || 1;
+    const d = { x: dx / l, y: dy / l };
+    const r = march(eye, d, thr, true);
+
+    // visited blocks
+    ctx.lineWidth = 2;
+    for (const [x, y, full] of r.blocks) {
+      ctx.strokeStyle = full ? 'rgba(90,160,255,.95)' : 'rgba(90,160,255,.4)';
+      ctx.strokeRect(toPx(x * B) + 1, toPx(y * B) + 1, bs - 2, bs - 2);
+    }
+    // ray
+    const far = 400;
+    ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 6]);
+    ctx.beginPath(); ctx.moveTo(toPx(eye.x), toPx(eye.y)); ctx.lineTo(toPx(eye.x + d.x * far), toPx(eye.y + d.y * far)); ctx.stroke();
+    ctx.setLineDash([]);
+    // segments
+    ctx.strokeStyle = '#45d49b'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    for (const [a, b] of r.segs) {
+      ctx.beginPath(); ctx.moveTo(toPx(eye.x + d.x * a), toPx(eye.y + d.y * a)); ctx.lineTo(toPx(eye.x + d.x * b), toPx(eye.y + d.y * b)); ctx.stroke();
+    }
+    ctx.lineCap = 'butt';
+    // fine samples
+    if ($('xSamples').checked) {
+      ctx.fillStyle = '#ffd04d';
+      for (const [a, b] of r.segs) for (let t = a; t < b; t += STEP) {
+        ctx.beginPath(); ctx.arc(toPx(eye.x + d.x * t), toPx(eye.y + d.y * t), 1.8, 0, 7); ctx.fill();
+      }
+    }
+    // handles
+    const handle = (p, col, label) => {
+      ctx.beginPath(); ctx.arc(toPx(p.x), toPx(p.y), 11, 0, 7); ctx.fillStyle = col; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = '#05070a'; ctx.stroke();
+      ctx.font = '500 22px IBM Plex Sans, sans-serif'; ctx.fillStyle = col; ctx.fillText(label, toPx(p.x) + 16, toPx(p.y) - 12);
+    };
+    handle(eye, '#ffd04d', 'eye'); handle(aim, '#ffffff', 'aim');
+
+    const tot = r.coarse + r.fine;
+    $('xNaive').textContent = r.naive;
+    $('xCoarse').textContent = r.coarse;
+    $('xFine').textContent = r.fine;
+    $('xSegs').textContent = r.segs.length;
+    $('xBarS').style.width = r.naive ? Math.min(100, 100 * tot / r.naive) + '%' : '0';
+    fanStats();
+  }
+
+  // dragging
+  let dragging = null;
+  cv.addEventListener('pointerdown', e => {
+    const p = canvasPoint(cv, e), w = { x: toW(p.x), y: toW(p.y) }, rad = 26 * p.scale / S;
+    const de = Math.hypot(w.x - eye.x, w.y - eye.y), da = Math.hypot(w.x - aim.x, w.y - aim.y);
+    dragging = de < rad && de <= da ? eye : (da < rad ? aim : aim);
+    if (dragging === aim && da >= rad) { aim.x = w.x; aim.y = w.y; draw(); }
+    cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const p = canvasPoint(cv, e);
+    dragging.x = Math.max(W0 + 2, Math.min(W1 - 2, toW(p.x)));
+    dragging.y = Math.max(W0 + 2, Math.min(W1 - 2, toW(p.y)));
+    if (Math.hypot(aim.x - eye.x, aim.y - eye.y) < 1) aim.x += 1;
+    draw();
+  });
+  cv.addEventListener('pointerup', () => dragging = null);
+
+  $('xThr').oninput = e => { thr = +e.target.value; draw(); };            // threshold change: no rebuild needed
+  $('xBlock').onchange = e => { B = +e.target.value; buildOcc(); draw(); }; // block size change: rebuild
+  $('xOcc').onchange = draw; $('xSamples').onchange = draw;
+
+  buildOcc(); draw();
+})();
+</script>
+</body>
+</html>

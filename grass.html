@@ -1,720 +1,1420 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Three.js Static Example</title>
-  <style>
-    body {
-      margin: 0;
-      overflow: hidden;
-    }
-    canvas {
-      display: block;
-    }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Meadow – interactive grass</title>
+<meta name="claude:search" content="A real-time 3D WebGL grass field on rolling hills, built with three.js. Walk a robot through hundreds of thousands of wind-blown blades that part around you, then start a survival game where enemies chase you and you drop flashing red bombs whose blasts flatten the grass and destroy enemies. Includes a settings panel for wind, grass and debug views.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+  :root { --ink:#f4f7ef; --glass:rgba(12,22,10,.55); --line:rgba(255,255,255,.14); --sun:#ffd23f; --bomb:#ff3b30; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; overflow:hidden; background:#9cc3de; font:15px/1.5 Sora, system-ui, sans-serif; color:var(--ink); }
+  canvas { display:block; }
+  .card { position:fixed; background:var(--glass); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+          border:1px solid var(--line); border-radius:16px; padding:18px 20px; }
+  #panel { left:50%; bottom:24px; transform:translateX(-50%); width:min(560px, calc(100% - 32px)); text-align:center; }
+  #panel h2, #over h2 { margin:0 0 6px; font-size:24px; line-height:1.1; }
+  #panel p, #over p { margin:0 0 14px; opacity:.85; font-size:14px; }
+  .keys { display:flex; flex-wrap:wrap; gap:8px 16px; justify-content:center; font-size:13px; opacity:.85; margin-top:14px; }
+  kbd { display:inline-block; min-width:24px; padding:1px 7px; margin-right:4px; border-radius:6px; border:1px solid var(--line);
+        background:rgba(255,255,255,.1); font:600 12px Sora, sans-serif; text-align:center; }
+  button { font:600 16px Sora, sans-serif; color:#1b1500; background:var(--sun); border:0; border-radius:999px;
+           padding:12px 26px; min-height:44px; cursor:pointer; transition:transform .12s; }
+  button:hover { transform:scale(1.04); } button:focus-visible { outline:3px solid #fff; outline-offset:3px; }
+  button.ghost { background:transparent; color:var(--ink); border:1px solid var(--line); }
+  #hud { top:16px; left:50%; transform:translateX(-50%); display:flex; gap:22px; align-items:center; padding:10px 20px; }
+  .stat span { display:block; font-size:11px; opacity:.7; }
+  .stat b { font-size:22px; font-weight:800; line-height:1; }
+  #hearts, #bombs { display:flex; gap:5px; }
+  .heart { width:18px; height:18px; background:#ff5a6e; clip-path:path('M9 16 L2 9 A4 4 0 0 1 9 3.5 A4 4 0 0 1 16 9 Z'); }
+  .heart.off { background:rgba(255,255,255,.18); }
+  .pip { width:14px; height:14px; border-radius:3px; background:var(--bomb); box-shadow:0 0 8px var(--bomb); }
+  .pip.off { background:rgba(255,255,255,.18); box-shadow:none; }
+  #over { left:50%; top:50%; transform:translate(-50%,-50%); width:min(400px, calc(100% - 32px)); text-align:center; }
+  #over .row { display:flex; justify-content:center; gap:26px; margin:6px 0 18px; }
+  #over .btns { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; }
+  #vignette { position:fixed; inset:0; pointer-events:none; opacity:0; transition:opacity .5s;
+              box-shadow: inset 0 0 160px 40px rgba(255,20,20,.75); }
+  #loading { position:fixed; right:16px; bottom:16px; font-size:13px; opacity:.85; }
+  .pop { position:fixed; pointer-events:none; font:800 20px Sora, sans-serif; color:var(--sun);
+         text-shadow:0 2px 8px rgba(0,0,0,.6); transform:translate(-50%,-50%); animation:pop .9s ease-out forwards; }
+  @keyframes pop { from { opacity:1; margin-top:0 } to { opacity:0; margin-top:-60px } }
+  #perf { position:fixed; left:16px; bottom:16px; padding:10px 12px; border-radius:12px; background:rgba(0,0,0,.62);
+          font:12px/1.4 Sora, system-ui, sans-serif; pointer-events:none; width:244px; }
+  #perf canvas { display:block; width:220px; height:54px; margin-bottom:6px; }
+  #perf .rows { display:grid; grid-template-columns:1fr auto; gap:1px 12px; }
+  #perf span { opacity:.7; } #perf b { font-weight:600; text-align:right; }
+  #back { position:fixed; top:14px; left:16px; z-index:5; display:flex; gap:8px; }
+  #back a { font:600 13px Sora, sans-serif; color:var(--ink); text-decoration:none; padding:7px 12px; border-radius:999px;
+            background:var(--glass); border:1px solid var(--line); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); }
+  #back a:hover { background:rgba(12,22,10,.75); }
+  [hidden] { display:none !important; }
+  .lil-gui.root { --font-family:Sora, system-ui, sans-serif; --background-color:rgba(12,22,10,.78); --title-background-color:rgba(0,0,0,.35); }
+  @media (max-width:700px) { #hud { gap:14px; } }
+  @media (prefers-reduced-motion:reduce) { .pop { animation-duration:.01s; } button { transition:none; } }
+</style>
 </head>
 <body>
-  <script type="importmap">
-    {
-        "imports": {
-            "three": "https://cdn.jsdelivr.net/npm/three@latest/build/three.module.min.js",
-            "three/examples/jsm/controls/OrbitControls": "https://cdn.jsdelivr.net/npm/three@latest/examples/jsm/controls/OrbitControls.js",
-            "three/examples/jsm/loaders/GLTFLoader": "https://cdn.jsdelivr.net/npm/three@latest/examples/jsm/loaders/GLTFLoader.js"
-        }
-    }
+
+<nav id="back"><a href="index.html">← Portfolio</a></nav>
+
+<div id="hud" class="card" hidden>
+  <div class="stat"><span>Score</span><b id="score">0</b></div>
+  <div class="stat"><span>Time</span><b id="time">0:00</b></div>
+  <div class="stat"><span>Health</span><div id="hearts"></div></div>
+  <div class="stat"><span>Bombs</span><div id="bombs"></div></div>
+</div>
+
+<div id="panel" class="card">
+  <h2>Survive the meadow</h2>
+  <p>Walk the hills and watch the grass part around you. Start a game and enemies will hunt you down; drop bombs to blast them, and the grass with them.</p>
+  <button id="startBtn">Start game</button>
+  <div class="keys">
+    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>move</span>
+    <span><kbd>Shift</kbd>sprint</span>
+    <span><kbd>Space</kbd>drop bomb</span>
+    <span>drag to orbit · scroll to zoom</span>
+  </div>
+</div>
+
+<div id="over" class="card" hidden>
+  <h2>Overrun</h2>
+  <p id="overMsg">The meadow claims another robot.</p>
+  <div class="row">
+    <div class="stat"><span>Score</span><b id="finalScore">0</b></div>
+    <div class="stat"><span>Kills</span><b id="finalKills">0</b></div>
+    <div class="stat"><span>Best</span><b id="bestScore">0</b></div>
+  </div>
+  <div class="btns">
+    <button id="againBtn">Play again</button>
+    <button id="meadowBtn" class="ghost">Back to meadow</button>
+  </div>
+</div>
+
+<div id="vignette"></div>
+<div id="loading">Loading character…</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.20.0/dist/lil-gui.esm.min.js"
+  }
+}
 </script>
- 
-  <script src="
-https://cdn.jsdelivr.net/npm/three-orbitcontrols@2.110.3/OrbitControls.min.js
-"></script>
-  <script type="module">
-  
-  import * as THREE from "three";
-  import * as dat from 'https://cdn.jsdelivr.net/npm/lil-gui@0.20/+esm';
-  import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
-  import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader";
 
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import GUI from 'lil-gui';
 
+/* =========================================================================
+   Options
+   ========================================================================= */
+const VIEWS = { 'Shaded': 0, 'Wind field': 1, 'Normals': 2, 'Deform field (RGBA)': 3, 'Height gradient': 4 };
+const opts = {
+  view: 'Shaded',
+  density: 40,                       // blades per square unit
+  bladeCount: 0,                     // derived: density x field area (read-only in the GUI)
+  resolution: 1,
+  showPerf: false,
+  grassLength: 2.5,
+  grassWidth: 0.07,
+  fieldRadius: 80,
+  windSpeed: 2.5,
+  windStrength: 0.6,
+  turbulence: 0.20,
+  windAngle: 35,
+  pushStrength: 1.3,
+  recoverChar: 0.05,
+  recoverBlast: 0.1,
+  showDeform: false,
+  blastRadius: 8,
+  blastPower: 2.6,
+  sound: true,
+};
 
-
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
-  scene.background = new THREE.Color(0x87CEEB);
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  document.body.appendChild(renderer.domElement);
-
-
-
-  const vertexShader = /* glsl */ `
-
-  uniform float time;
-  uniform float windSpeed;
-  uniform vec2 windDirection;
-  uniform float grassLength;
-  uniform float turbolance;
-  uniform float grassLean;
-  uniform vec3 playerPos;
-
-  uniform sampler2D deformMap;
-  uniform float grassArea;
-
-  attribute vec3 instancePosition;
-
-  varying float groundRand;
-  varying float vY;
-  varying vec3 bladeNormal;
-  varying vec3 rotatedNormal1;
-  varying vec3 rotatedNormal2;
-  varying vec3 vPosition;
-  varying float leanIntesity;
-  varying float cloudColor;
-
-  // Hash functions
-  float hash(vec2 p) {
-    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+/* =========================================================================
+   Terrain – sum of sines, plus a rising rim far away for a horizon
+   ========================================================================= */
+function heightAt(x, z) {
+  let h = 2.4 * Math.sin(x * 0.045 + 0.3) * Math.cos(z * 0.04 - 0.2)
+        + 1.3 * Math.sin(x * 0.09 + z * 0.05 + 1.7)
+        + 0.8 * Math.cos(z * 0.12 - x * 0.03 + 0.4)
+        + 0.25 * Math.sin(x * 0.31) * Math.sin(z * 0.27);
+  const r = Math.hypot(x, z);
+  if (r > 95) {
+    const a = Math.atan2(z, x);
+    h += Math.pow(r - 95, 1.25) * 0.08 * (0.7 + 0.3 * Math.sin(a * 4 + 1.0));
   }
+  return h;
+}
 
-  float random(vec2 st) {
-    return fract(sin(dot(st.xy, vec2(12.9898, 78.233))) * 43758.5453123);
-  }
+/* =========================================================================
+   Renderer / scene / camera
+   ========================================================================= */
+// Native MSAA on the canvas: the cheapest way to get multisampling (no extra render target or pass)
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setClearColor(0x000000, 0);
+renderer.info.autoReset = false;   // deform targets must start at exactly 0 in all four channels
+renderer.setPixelRatio(1);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.prepend(renderer.domElement);
 
-  // Classic Perlin noise helpers
-  vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-  vec4 permute(vec4 x) { return mod289(((x * 34.0) + 10.0) * x); }
-  vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
-  vec2 fade(vec2 t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+const scene = new THREE.Scene();
+const horizon = new THREE.Color('#bcd6e6');
+const zenith = new THREE.Color('#4f8fd0');
+scene.background = horizon.clone();
+const FOG_DENSITY = 0.0085;
+scene.fog = new THREE.FogExp2(horizon, FOG_DENSITY);
 
-  // Classic Perlin noise
-  float cnoise(vec2 P) {
-    vec4 Pi = floor(P.xyxy) + vec4(0.0, 0.0, 1.0, 1.0);
-    vec4 Pf = fract(P.xyxy) - vec4(0.0, 0.0, 1.0, 1.0);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 1500);
+camera.position.set(0, heightAt(0, 0) + 6.5, 14);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.enablePan = false;
+controls.minDistance = 4;
+controls.maxDistance = 70;
+controls.maxPolarAngle = 1.48;
+controls.target.set(0, heightAt(0, 0) + 1.3, 0);
+
+function setResolution(v) { renderer.setPixelRatio(v); }
+
+const sunDir = new THREE.Vector3(0.5, 0.42, -0.75).normalize();
+const sunColor = new THREE.Color(1.0, 0.92, 0.80).multiplyScalar(2.6);
+const ambColor = new THREE.Color(0.30, 0.42, 0.62).multiplyScalar(0.55);
+
+scene.add(new THREE.HemisphereLight(0xcfe6ff, 0x2a3a12, 1.6));
+const sunLight = new THREE.DirectionalLight(0xfff1d6, 2.6);
+sunLight.position.copy(sunDir).multiplyScalar(50);
+scene.add(sunLight);
+const boomLight = new THREE.PointLight(0xff8a30, 0, 40, 1.2);
+scene.add(boomLight);
+
+/* =========================================================================
+   Shared GLSL
+   ========================================================================= */
+const MAX_LIGHTS = 8;
+const pLights = Array.from({ length: MAX_LIGHTS }, () => new THREE.Vector4(0, -999, 0, 0));
+const pLightCol = Array.from({ length: MAX_LIGHTS }, () => new THREE.Color(0, 0, 0));
+
+const shared = {
+  time: { value: 0 },
+  windDir: { value: new THREE.Vector2() },
+  windSpeed: { value: opts.windSpeed },
+  sunDir: { value: sunDir },
+  sunColor: { value: sunColor },
+  ambColor: { value: ambColor },
+  fogColor: { value: horizon },
+  fogDensity: { value: FOG_DENSITY },
+  pLights: { value: pLights },
+  pLightCol: { value: pLightCol },
+  lightCount: { value: 0 },
+  fieldRadius: { value: opts.fieldRadius },
+};
+
+const GLSL_COMMON = /* glsl */`
+  uniform float time; uniform vec2 windDir; uniform float windSpeed;
+  uniform vec3 sunDir; uniform vec3 sunColor; uniform vec3 ambColor;
+  uniform vec3 fogColor; uniform float fogDensity; uniform float fieldRadius;
+  uniform vec4 pLights[${MAX_LIGHTS}]; uniform vec3 pLightCol[${MAX_LIGHTS}]; uniform int lightCount;
+
+  float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+  vec4 mod289(vec4 x){ return x - floor(x * (1.0/289.0)) * 289.0; }
+  vec4 permute(vec4 x){ return mod289(((x*34.0)+10.0)*x); }
+  vec4 taylorInvSqrt(vec4 r){ return 1.79284291400159 - 0.85373472095314 * r; }
+  vec2 fade(vec2 t){ return t*t*t*(t*(t*6.0-15.0)+10.0); }
+  float cnoise(vec2 P){
+    vec4 Pi = floor(P.xyxy) + vec4(0.0,0.0,1.0,1.0);
+    vec4 Pf = fract(P.xyxy) - vec4(0.0,0.0,1.0,1.0);
     Pi = mod289(Pi);
-    vec4 ix = Pi.xzxz;
-    vec4 iy = Pi.yyww;
-    vec4 fx = Pf.xzxz;
-    vec4 fy = Pf.yyww;
-
+    vec4 ix = Pi.xzxz, iy = Pi.yyww, fx = Pf.xzxz, fy = Pf.yyww;
     vec4 i = permute(permute(ix) + iy);
-    vec4 gx = fract(i * (1.0 / 41.0)) * 2.0 - 1.0;
+    vec4 gx = fract(i * (1.0/41.0)) * 2.0 - 1.0;
     vec4 gy = abs(gx) - 0.5;
     vec4 tx = floor(gx + 0.5);
     gx -= tx;
-
-    vec2 g00 = vec2(gx.x, gy.x);
-    vec2 g10 = vec2(gx.y, gy.y);
-    vec2 g01 = vec2(gx.z, gy.z);
-    vec2 g11 = vec2(gx.w, gy.w);
-
-    vec4 norm = taylorInvSqrt(vec4(dot(g00, g00), dot(g01, g01), dot(g10, g10), dot(g11, g11)));
+    vec2 g00 = vec2(gx.x,gy.x), g10 = vec2(gx.y,gy.y), g01 = vec2(gx.z,gy.z), g11 = vec2(gx.w,gy.w);
+    vec4 norm = taylorInvSqrt(vec4(dot(g00,g00), dot(g01,g01), dot(g10,g10), dot(g11,g11)));
     g00 *= norm.x; g01 *= norm.y; g10 *= norm.z; g11 *= norm.w;
-
-    float n00 = dot(g00, vec2(fx.x, fy.x));
-    float n10 = dot(g10, vec2(fx.y, fy.y));
-    float n01 = dot(g01, vec2(fx.z, fy.z));
-    float n11 = dot(g11, vec2(fx.w, fy.w));
-
-    vec2 fade_xy = fade(Pf.xy);
-    vec2 n_x = mix(vec2(n00, n01), vec2(n10, n11), fade_xy.x);
-    return 2.3 * mix(n_x.x, n_x.y, fade_xy.y);
+    float n00 = dot(g00, vec2(fx.x, fy.x)), n10 = dot(g10, vec2(fx.y, fy.y));
+    float n01 = dot(g01, vec2(fx.z, fy.z)), n11 = dot(g11, vec2(fx.w, fy.w));
+    vec2 f = fade(Pf.xy);
+    vec2 nx = mix(vec2(n00, n01), vec2(n10, n11), f.x);
+    return 2.3 * mix(nx.x, nx.y, f.y);
   }
-
-  // Bezier utilities
-  vec3 Lerp(vec3 a, vec3 b, float t) {
-    return a + t * (b - a);
+  // Drifting cloud shadows (1 = full sun)
+  float clouds(vec2 xz){
+    vec2 p = xz * 0.012 - windDir * time * windSpeed * 0.035;
+    return 1.0 - smoothstep(0.0, 0.5, cnoise(p)) * 0.5;
   }
-
-  vec3 bezierDerivative(vec3 p0, vec3 p1, vec3 p2, float t) {
-    return 2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1);
-  }
-
-  void MakePersistentLength(in vec3 v0, inout vec3 v1, inout vec3 v2, in float height) {
-    vec3 v01 = v1 - v0;
-    vec3 v12 = v2 - v1;
-    float lv01 = length(v01);
-    float lv12 = length(v12);
-    float L1 = lv01 + lv12;
-    float L0 = length(v2 - v0);
-    float L = (2.0 * L0 + L1) / 3.0;
-    float ldiff = height / L;
-    v1 = v0 + v01 * ldiff;
-    v2 = v1 + v12 * ldiff;
-  }
-
-  // Rotation
-  mat3 rotation3dY(float angle) {
-    float s = sin(angle);
-    float c = cos(angle);
-    return mat3(
-      c, 0.0, -s,
-      0.0, 1.0, 0.0,
-      s, 0.0, c
-    );
-  }
-
-  void main() {
-    vec3 pos = position;
-
-    // Random rotation per blade
-    mat3 roty = rotation3dY(hash(instancePosition.xz) * 20.0);
-    pos = pos * roty;
-
-    // Wind noise values
-    vec2 windPos = instancePosition.xz * turbolance + time * windSpeed * windDirection;
-    float noiseValue = cnoise(windPos);
-
-    windPos = instancePosition.xz * turbolance * 4.0 + time * windSpeed * 4.0 * windDirection;
-    float noiseValue2 = cnoise(windPos);
-
-    // Cloud color noise
-    windPos = instancePosition.xz * 0.01 + time * windSpeed / 10.0 * windDirection;
-    cloudColor = (cnoise(windPos) + 1.0) / 2.0;
-
-    // Leaning intensity based on combined noise
-    leanIntesity = ( (noiseValue + 1.0) / 2.0 + (noiseValue2 + 1.0) / 2.0 ) / 2.0;
-
-    // Ground randomness
-    windPos = instancePosition.xz * 0.02;
-    groundRand = clamp((cnoise(windPos) + 1.0) / 2.0, 0.5, 1.0);
-
-    // Blade direction and height
-    vec3 bladeDirection = normalize(vec3(-windDirection.x, 0.0, -windDirection.y));
-    vec3 bladeHeight = vec3(0.0, grassLength, 0.0);
-
-    // Player influence
-    float distanceToPlayer = length(playerPos - instancePosition);
-    float influence = max(0.0, 30.0 - (distanceToPlayer / 0.2));
-    float grassLeaning = max(grassLean + (2.5 * influence), 5.0);
-    vec3 awayFromPlayer = normalize(instancePosition - playerPos);
-    vec3 combinedDirection = normalize(bladeDirection + awayFromPlayer * influence);
-
-
-    float halfSize = grassArea * 0.5;
-vec2 temp = instancePosition.xz;
-temp.y = -temp.y;
-vec2 uv = (temp + vec2(halfSize)) / (2.0 * halfSize);
-//vec2 uv = (instancePosition.xz / grassArea) + 0.5;
-float deform = texture2D(deformMap, uv).r * 20.;
-
-
-
-    // Bezier control points
-    vec3 p0 = vec3(0.0);
-    vec3 p1 = bladeHeight;
-    vec3 p2 = ((grassLeaning+ deform + 0.5) * leanIntesity * combinedDirection + bladeHeight);
-   // vec3 p2 = (grassLeaning + 0.5) * leanIntesity * combinedDirection + bladeHeight;
-    float t = clamp(pos.y, 0.0, 1.0);
-
-    MakePersistentLength(p0, p1, p2, grassLength);
-
-    // Interpolate along curve
-    vec3 a = Lerp(p0, p1, t);
-    vec3 b = Lerp(p1, p2, t);
-    vec3 c = Lerp(a, b, t);
-
-    vY = pos.y;
-    pos += c + instancePosition;
-    pos.y -= sin(hash(instancePosition.xz));
-
-    // Normals
-vec3 widthDir = roty * vec3(1.0, 0.0, 0.0);
-
-    vec3 tangent = bezierDerivative(p0, p1, p2, t);
-    
-    vec3 newDirection = p1 - p2;
-    vec3 sideVec = normalize(vec3(newDirection.z, newDirection.y, -newDirection.x));
-    vec3 normal = normalize(cross(sideVec, tangent));
-
-    bladeNormal = roty * normal;
-    vPosition = pos;
-
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
-  }
-  `;
-
-  const fragmentShaders = {
-  phong_shading: /* glsl */ `
-    varying float vY;
-    varying vec3 bladeNormal;
-    varying vec3 vPosition;
-    varying float leanIntesity;
-    varying float groundRand;
-    varying float cloudColor;
-    varying vec3 rotatedNormal1;
-    varying vec3 rotatedNormal2;
-
-    uniform vec3 lightPosition;
-    uniform vec3 viewPosition;
-
-    void main() {
-      // Material colors
-      vec3 ambientColor = vec3(0.1, 0.2, 0.1);
-      vec3 diffuseColor = vec3(0.2, 0.5 + groundRand, 0.2);
-
-      // Phong lighting parameters
-      float shininess = 128.0;
-
-      // Normalize the normal vector
-      vec3 N = normalize(bladeNormal);
-
-      // Directional light direction (hardcoded as directional)
-      vec3 L = normalize(-lightPosition);
-
-      // Reflection vector (unused, as no specular applied)
-      vec3 R = reflect(-L, N);
-
-      // Lighting components
-      vec3 ambient = ambientColor;
-      float diff = max(dot(N, L), 0.0);
-      vec3 diffuse = diff * diffuseColor * cloudColor;
-
-      // Final color (diffuse + ambient)
-      vec3 color = diffuse + ambient;
-
-      gl_FragColor = vec4(color, 1.0);
+  // Bomb blinks and explosion flashes
+  vec3 pointLight(vec3 p, vec3 n){
+    vec3 s = vec3(0.0);
+    for (int i = 0; i < ${MAX_LIGHTS}; i++) {
+      if (i >= lightCount) break;
+      vec3 d = pLights[i].xyz - p;
+      float w = max(dot(n, normalize(d)), 0.0) * 0.6 + 0.4;
+      s += pLightCol[i] * pLights[i].w * w / (1.0 + dot(d, d) * 0.12);
     }
-  `,
+    return s;
+  }
+  vec3 applyFog(vec3 c, float d){
+    float f = 1.0 - exp(-fogDensity * fogDensity * d * d);
+    return mix(c, fogColor, clamp(f, 0.0, 1.0));
+  }
+`;
 
-  perlin_wind_vis: /* glsl */ `
-    varying float vY;
-    varying vec3 bladeNormal;
-    varying vec3 vPosition;
-    varying float leanIntesity;
+/* =========================================================================
+   Sky
+   ========================================================================= */
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(900, 32, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: { zenith: { value: zenith }, horizon: { value: horizon }, sunDir: { value: sunDir } },
+    vertexShader: `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `
+      varying vec3 vDir; uniform vec3 zenith, horizon, sunDir;
+      void main(){
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y, 0.0, 1.0);
+        vec3 c = mix(horizon, zenith, pow(h, 0.55));
+        float s = max(dot(d, sunDir), 0.0);
+        c += vec3(1.0, 0.86, 0.62) * (pow(s, 900.0) * 30.0 + pow(s, 10.0) * 0.35);
+        gl_FragColor = vec4(c, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  })
+);
+sky.renderOrder = -1;
+scene.add(sky);
 
-    uniform vec3 lightPosition;
-    uniform vec3 viewPosition;
-
-    void main() {
-      // Visualize lean intensity as grayscale
-      vec3 color = vec3(leanIntesity);
-      gl_FragColor = vec4(color, 1.0);
-    }
-  `,
-
-  normals_vis: /* glsl */ `
-    varying float vY;
-    varying vec3 bladeNormal;
-    varying vec3 vPosition;
-    varying float leanIntesity;
-
-    uniform vec3 lightPosition;
-    uniform vec3 viewPosition;
-
-    void main() {
-      // Visualize normals (abs to bring values into [0, 1])
-      vec3 color = abs(bladeNormal);
-      gl_FragColor = vec4(color, 1.0);
-    }
-  `,
-
-  flat_shading: /* glsl */ `
-    varying float vY;
-    varying vec3 bladeNormal;
-    varying vec3 vPosition;
-    varying float leanIntesity;
-    varying float cloudColor;
-
-    uniform vec3 lightPosition;
-    uniform vec3 viewPosition;
-
-    void main() {
-      // Vertical color gradient based on blade height (vY)
-      float greenIntensity = 1.0 * vY;
-      float redIntensity = 0.2 * vY;
-
-      // Adjust color based on cloud cover
-      vec3 color = vec3(redIntensity, greenIntensity, 0.1) * (cloudColor + 0.5);
-
-      gl_FragColor = vec4(color, 1.0);
-    }
-  `
-};
-
-
-// Shader update function
-function updateShader() {
-  material.fragmentShader = fragmentShaders[options.shader];
-  material.needsUpdate = true;
+/* =========================================================================
+   Ground
+   ========================================================================= */
+const groundGeo = new THREE.PlaneGeometry(700, 700, 260, 260);
+groundGeo.rotateX(-Math.PI / 2);
+{
+  const p = groundGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setY(i, heightAt(p.getX(i), p.getZ(i)));
+  groundGeo.computeVertexNormals();
 }
-
-// Light position
-const lightPos = new THREE.Vector3(1, -100, 1);
-
-// UI options
-const options = {
-  shader: 'phong_shading',
-  windSpeed: 0.3,
-  grassLength: 8,
-  turbolance: 0.05,
-  grassLean: 10,
-  windAngle: 0.0,
-  grassArea: 50,
-  grassDensity: 10000,
-  showBrushTexture: false
-};
-
-// dat.GUI setup
-const gui = new dat.GUI();
-gui.add(options, 'shader', Object.keys(fragmentShaders)).name('Debug View').onChange(updateShader);
-gui.add(options, 'windSpeed', 0, 2.5).name('Wind Speed');
-gui.add(options, 'turbolance', 0, 0.1).name('Wind Turbolance');
-gui.add(options, 'grassLength', 0.5, 10).name('Grass Length');
-gui.add(options, 'grassLean', 0, 25).name('Grass Leaning');
-//gui.add(options, 'grassArea', 50, 500).name('Grass Area').onChange(updateGrass);
-
-gui.add(options, 'grassArea', 50, 500)
-  .name('Grass Area')
-  .onChange(() => {
-    updateGrass();
-    updateRTCamera();
-  });
-gui.add(options, 'grassDensity', 1000, 800000).name('Grass Blades').onChange(updateGrass);
-
-// Wind direction calculation
-const windDirection = { x: 1.0, y: 1.0 };
-gui.add(options, 'windAngle', 0, 360).name('Wind Direction').onChange(() => {
-  const radians = options.windAngle * Math.PI / 180;
-  windDirection.x = Math.sin(radians);
-  windDirection.y = Math.cos(radians);
-  material.uniforms.windDirection.value.set(windDirection.x, windDirection.y);
-});
-
-gui.add(options, 'showBrushTexture').name('Show Brush Texture');
-
-// Load animated character
-let character, mixer, actions = {};
-const loader = new GLTFLoader();
-loader.load("https://threejs.org/examples/models/gltf/RobotExpressive/RobotExpressive.glb", (gltf) => {
-  character = gltf.scene;
-  character.scale.set(2, 2, 2);
-  character.position.set(0, 0, 0);
-  scene.add(character);
-
-  mixer = new THREE.AnimationMixer(character);
-  gltf.animations.forEach((clip) => {
-    actions[clip.name] = mixer.clipAction(clip);
-  });
-  actions["Idle"].play();
-});
-
-// Character controls
-const keys = { w: false, s: false, a: false, d: false };
-window.addEventListener("keydown", (e) => keys[e.key.toLowerCase()] = true);
-window.addEventListener("keyup", (e) => keys[e.key.toLowerCase()] = false);
-
-function playAnimation(name) {
-  if (actions[name] && currentAction !== actions[name]) {
-    if (currentAction) currentAction.fadeOut(0.2);
-    currentAction = actions[name];
-    currentAction.reset().fadeIn(0.2).play();
-  }
-}
-
-let speed = 0.25;
-let currentAction = null;
-let characterPos = new THREE.Vector3(0, 0, 0);
-
-const deformationRT = new THREE.WebGLRenderTarget(1024, 1024, {
-  minFilter: THREE.LinearFilter,
-  magFilter: THREE.LinearFilter,
-  format: THREE.RGBAFormat,
-  type: THREE.FloatType
-});
-
-// Shader material setup
-const material = new THREE.ShaderMaterial({
-  vertexShader: vertexShader,
-  fragmentShader: fragmentShaders[options.shader],
-  side: THREE.DoubleSide,
-  uniforms: {
-    time: { value: 0.0 },
-    cameraPosition: { value: camera.position },
-    lightPosition: { value: lightPos },
-    windSpeed: { value: options.windSpeed },
-    grassLength: { value: options.grassLength },
-    turbolance: { value: options.turbolance },
-    grassLean: { value: options.grassLean },
-    windDirection: { value: new THREE.Vector2(1.0, 1.0) },
-    playerPos: { value: characterPos },
-     deformMap: { value: deformationRT.texture } ,
-     grassArea: { value: options.grassArea },
-    
-  }
-});
-
-// Grass geometry + instancing
-const grassGeometry = new THREE.PlaneGeometry(0.17, 1, 1, 30);
-let instancedMesh;
-
-function updateGrass() {
-  const grassCount = options.grassDensity;
-  const positions = [];
-
-  for (let i = 0; i < grassCount; i++) {
-    positions.push(Math.random() * options.grassArea - options.grassArea / 2); // x
-    positions.push(0.5);                                                       // y
-    positions.push(Math.random() * options.grassArea - options.grassArea / 2); // z
-  }
-
-  const instancedGeometry = new THREE.InstancedBufferGeometry().copy(grassGeometry);
-  instancedGeometry.setAttribute('instancePosition', new THREE.InstancedBufferAttribute(new Float32Array(positions), 3));
-
-  if (instancedMesh) scene.remove(instancedMesh);
-  instancedMesh = new THREE.InstancedMesh(instancedGeometry, material, grassCount);
-  scene.add(instancedMesh);
-}
-
-updateGrass();
-
-// Ground setup
-const groundGeometry = new THREE.PlaneGeometry(500, 500);
-const groundMaterial = new THREE.MeshBasicMaterial({ color: 0x228B22 });
-const ground = new THREE.Mesh(groundGeometry, groundMaterial);
-ground.rotation.x = -Math.PI / 2;
+const ground = new THREE.Mesh(groundGeo, new THREE.ShaderMaterial({
+  uniforms: shared,
+  vertexShader: `
+    varying vec3 vWorld; varying vec3 vN;
+    void main(){ vWorld = position; vN = normal; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: GLSL_COMMON + `
+    varying vec3 vWorld; varying vec3 vN;
+    void main(){
+      vec3 n = normalize(vN);
+      float r = length(vWorld.xz);
+      float nz = cnoise(vWorld.xz * 0.03) * 0.5 + 0.5;
+      vec3 under = vec3(0.012, 0.03, 0.006);
+      vec3 far = mix(vec3(0.05, 0.13, 0.018), vec3(0.15, 0.16, 0.04), nz);
+      vec3 alb = mix(under, far, smoothstep(fieldRadius * 0.8, fieldRadius * 1.15, r));
+      float ndl = max(dot(n, sunDir), 0.0);
+      vec3 col = alb * (sunColor * ndl * clouds(vWorld.xz) + ambColor) + alb * pointLight(vWorld, n) * 2.0;
+      col = applyFog(col, length(cameraPosition - vWorld));
+      gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+}));
 scene.add(ground);
 
-// Camera setup
-camera.position.set(0, 10, 40);
-camera.up.set(0, 1, 0);
-camera.lookAt(0, 10, 0);
-camera.updateProjectionMatrix();
+/* =========================================================================
+   Deformation field
+   Ping-pong float render targets covering the grass field.
+   RGBA: R,G = signed push direction * strength (world X,Z), B = strength, A = 1
+   Every frame: previous * decay, then every character / bomb stamps an outward
+   radial vector and every explosion pushes its whole radius outward at once.
+   ========================================================================= */
+const DEFORM_RES = 512;
+const MAX_STAMPS = 32, MAX_RINGS = 8;
+const makeRT = () => new THREE.WebGLRenderTarget(DEFORM_RES, DEFORM_RES, {
+  type: THREE.HalfFloatType, format: THREE.RGBAFormat,
+  minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+  wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping, depthBuffer: false,
+});
+let rtRead = makeRT(), rtWrite = makeRT();
 
-// Controls
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true;
-controls.dampingFactor = 0.05;
-
-// Lighting
-const ambientLight = new THREE.AmbientLight(0xffffff, 1);
-scene.add(ambientLight);
-
-// Animation loop
-const clock = new THREE.Clock();
-
-
-
-deformationRT.texture.wrapS = THREE.ClampToEdgeWrapping;
-deformationRT.texture.wrapT = THREE.ClampToEdgeWrapping;
-
-const rtScene = new THREE.Scene();
-
-const orthoSize = options.grassArea * 0.5;
-
-const rtCamera = new THREE.OrthographicCamera(
-  -orthoSize,
-   orthoSize,
-   orthoSize,
-  -orthoSize,
-   0.1,
-   1000
-);
-
-rtCamera.position.set(0, 100, 0);
-rtCamera.lookAt(0, 0, 0);
-rtCamera.up.set(0, 0, -1);
-
-const brushMaterial = new THREE.ShaderMaterial({
-  transparent: true,
-  depthWrite: false,
-  depthTest: false,
-  blending: THREE.AdditiveBlending,
-
+const stampU = Array.from({ length: MAX_STAMPS }, () => new THREE.Vector4());
+const ringU = Array.from({ length: MAX_RINGS }, () => new THREE.Vector4());
+const deformMat = new THREE.ShaderMaterial({
+  toneMapped: false, depthTest: false, depthWrite: false,
   uniforms: {
-    brushStrength: { value: 1.0 }
+    prevMap: { value: null }, decayChar: { value: 1 }, decayBlast: { value: 1 }, fieldRadius: shared.fieldRadius,
+    stamps: { value: stampU }, stampCount: { value: 0 },
+    rings: { value: ringU }, ringCount: { value: 0 },
   },
-
-  vertexShader: `
-    varying vec2 vUv;
-
-    void main() {
-      vUv = uv;
-
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
   fragmentShader: `
-varying vec2 vUv;
-
-uniform float brushStrength;
-
-void main() {
-
-    vec2 centered = vUv - 0.5;
-
-    float d = length(centered);
-
-    float circle = 1.0 - smoothstep(0.0, 0.9, d);
-
-    circle *= circle;
-
-    if (circle < 0.01)
-        discard;
-
-    gl_FragColor = vec4(vec3(circle * 0.4), 1.0);
-}
-  `
-});
-
-function updateRTCamera() {
-
-  const orthoSize = options.grassArea * 0.5;
-
-  rtCamera.left = -orthoSize;
-  rtCamera.right = orthoSize;
-  rtCamera.top = orthoSize;
-  rtCamera.bottom = -orthoSize;
-
-  rtCamera.updateProjectionMatrix();
-
-  material.uniforms.grassArea.value = options.grassArea;
-
-  renderer.setRenderTarget(deformationRT);
-  renderer.clear();
-  renderer.setRenderTarget(null);
-}
-
-const brushMesh = new THREE.Mesh(
-  new THREE.PlaneGeometry(5, 5),
-  brushMaterial
-);
-
-brushMesh.rotation.x = -Math.PI * 0.5;
-
-rtScene.add(brushMesh);
-
-renderer.autoClear = false;
-
-const debugMaterial = new THREE.MeshBasicMaterial({
-  map: deformationRT.texture
-});
-
-const debugQuad = new THREE.Mesh(
-  new THREE.PlaneGeometry(2, 2),
-  debugMaterial
-);
-
-const debugScene = new THREE.Scene();
-const debugCamera = new THREE.OrthographicCamera(-1,1,1,-1,0,1);
-
-debugScene.add(debugQuad);
-
-function animate() {
-  requestAnimationFrame(animate);
-  const delta = clock.getDelta();
-
-  controls.update();
-  if (mixer) mixer.update(0.02);
-
-// Character Movement relative to camera
-  if (character) {
-
-      const moveVector = new THREE.Vector3();
-      const forward = new THREE.Vector3();
-      const right = new THREE.Vector3();
-
-      // Get the camera's forward direction
-      camera.getWorldDirection(forward);
-      forward.y = 0; // Keep movement on XZ plane
-      forward.normalize();
-
-      // Get the right vector by crossing forward with up vector
-      right.crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-
-      // Accumulate move direction based on key states
-      if (keys.w) moveVector.add(forward);
-      if (keys.s) moveVector.sub(forward);
-      if (keys.a) moveVector.sub(right);
-      if (keys.d) moveVector.add(right);
-
-      if (moveVector.lengthSq() > 0) {
-          renderer.setRenderTarget(deformationRT);
-
-  // IMPORTANT:
-  // do NOT clear
-  // renderer.clear();
-
-  renderer.render(rtScene, rtCamera);
-
-  renderer.setRenderTarget(null);
-renderer.setRenderTarget(null);
-renderer.clear();
-          moveVector.normalize();
-          character.position.add(moveVector.multiplyScalar(speed));
-          character.lookAt(character.position.clone().add(moveVector)); // Face move direction
-          playAnimation("Walking");
-      } else {
-          playAnimation("Idle");
+    uniform sampler2D prevMap; uniform float decayChar, decayBlast; uniform float fieldRadius;
+    uniform vec4 stamps[${MAX_STAMPS}]; uniform int stampCount;
+    uniform vec4 rings[${MAX_RINGS}]; uniform int ringCount;
+    varying vec2 vUv;
+    void main(){
+      vec2 wp = (vUv - 0.5) * 2.0 * fieldRadius;
+      vec4 prev = texture2D(prevMap, vUv);
+      vec2 v = prev.rg * decayChar;     // character layer
+      vec2 bv = prev.ba * decayBlast;   // explosion layer
+      // characters & bombs: x, z, radius, strength
+      for (int i = 0; i < ${MAX_STAMPS}; i++) {
+        if (i >= stampCount) break;
+        vec4 s = stamps[i];
+        vec2 d = wp - s.xy; float dist = length(d);
+        float f = 1.0 - smoothstep(s.z * 0.2, s.z, dist);
+        vec2 tg = (d / max(dist, 1e-4)) * f * s.w;
+        if (dot(tg, tg) > dot(v, v)) v = mix(v, tg, 0.85);
       }
+      // explosions: x, z, radius, strength. Applied over the whole radius at once.
+      for (int i = 0; i < ${MAX_RINGS}; i++) {
+        if (i >= ringCount) break;
+        vec4 s = rings[i];
+        vec2 d = wp - s.xy; float dist = length(d);
+        float f = 1.0 - smoothstep(s.z * 0.45, s.z, dist);
+        vec2 tg = (d / max(dist, 1e-4)) * f * s.w;
+        if (dot(tg, tg) > dot(bv, bv)) bv = tg;
+      }
+      float l = length(v);  if (l > 3.0) v *= 3.0 / l;
+      l = length(bv);       if (l > 3.0) bv *= 3.0 / l;
+      // RGBA = character push (R,G) | explosion push (B,A), signed world-space XZ vectors
+      gl_FragColor = vec4(v, bv);
+    }`,
+});
+const quadGeo = new THREE.PlaneGeometry(2, 2);
+const deformScene = new THREE.Scene();
+deformScene.add(new THREE.Mesh(quadGeo, deformMat));
+const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
-
-      
-  }
-
-  // Update character position uniform
-  characterPos.copy(character ? character.position : new THREE.Vector3(0, 0, 0));
-
-  // Update shader uniforms
-  material.uniforms.lightPosition.value = lightPos;
-  material.uniforms.windSpeed.value = options.windSpeed;
-  material.uniforms.grassLength.value = options.grassLength;
-  material.uniforms.turbolance.value = options.turbolance;
-  material.uniforms.grassLean.value = options.grassLean;
-  material.uniforms.time.value = clock.getElapsedTime();
-  material.uniforms.cameraPosition.value.copy(camera.position);
-
-    brushMesh.position.set(
-    characterPos.x,
-    0.1,
-    characterPos.z
-  );
-
-  // Render into deformation target
-
-
-
-
-
-  renderer.render(scene, camera);
-
-
- if (options.showBrushTexture) {
-
-  renderer.clearDepth();
-
-  const size = 250;
-
-  renderer.setScissorTest(true);
-
-  renderer.setViewport(20, 20, size, size);
-  renderer.setScissor(20, 20, size, size);
-
-  renderer.render(debugScene, debugCamera);
-
-  renderer.setScissorTest(false);
-
-  renderer.setViewport(
-    0,
-    0,
-    window.innerWidth,
-    window.innerHeight
-  );
+function clearDeform() {
+  // three.js switches the clear colour to scene.background every frame, so force
+  // (0,0,0,0) here: any other value would read as a push in every channel.
+  const prevColor = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
+  renderer.setClearColor(0x000000, 0);
+  for (const rt of [rtRead, rtWrite]) { renderer.setRenderTarget(rt); renderer.clear(); }
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(prevColor, prevAlpha);
 }
-}
+clearDeform();
 
-animate();
+// Debug overlay of the deformation texture
+const debugMat = new THREE.ShaderMaterial({
+  toneMapped: false, depthTest: false,
+  uniforms: { map: { value: null } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `uniform sampler2D map; varying vec2 vUv;
+    void main(){
+      vec4 t = texture2D(map, vec2(vUv.x, 1.0 - vUv.y));
+      vec2 c = vUv - 0.5;
+      float a = length(c) < 0.5 ? 1.0 : 0.35;
+      gl_FragColor = vec4(vec3(t.rg * 0.5 + 0.5, clamp(length(t.ba), 0.0, 1.0)) * a, 1.0);
+    }`,
+});
+const debugScene = new THREE.Scene();
+debugScene.add(new THREE.Mesh(quadGeo, debugMat));
 
-// Handle window resize
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+/* =========================================================================
+   Grass
+   ========================================================================= */
+const grassMat = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide,
+  uniforms: {
+    ...shared,
+    deformMap: { value: rtRead.texture },
+    grassLength: { value: opts.grassLength },
+    grassWidth: { value: opts.grassWidth },
+    windStrength: { value: opts.windStrength },
+    turbulence: { value: opts.turbulence },
+    pushStrength: { value: opts.pushStrength },
+    viewMode: { value: 0 },
+  },
+  vertexShader: GLSL_COMMON + /* glsl */`
+    attribute vec4 inst;           // xyz = root on terrain, w = random
+    uniform sampler2D deformMap;
+    uniform float grassLength, grassWidth, windStrength, turbulence, pushStrength;
+    varying vec3 vWorld; varying vec3 vNormal; varying vec3 vDeform; varying vec3 vPL;
+    varying float vT, vRand, vWind, vPatch, vClouds;
+
+    void MakePersistentLength(in vec3 v0, inout vec3 v1, inout vec3 v2, in float height){
+      vec3 v01 = v1 - v0, v12 = v2 - v1;
+      float L1 = length(v01) + length(v12);
+      float L0 = length(v2 - v0);
+      float L = (2.0 * L0 + L1) / 3.0;
+      float k = height / L;
+      v1 = v0 + v01 * k;
+      v2 = v1 + v12 * k;
+    }
+
+    void main(){
+      float r1 = inst.w;
+      float r2 = hash(inst.xz * 1.37 + 4.1);
+      float r3 = hash(inst.xz * 0.73 - 2.9);
+      float ang = hash(inst.xz * 2.11 + 9.7) * 6.2831853;
+      vec3 side = vec3(cos(ang), 0.0, sin(ang));
+
+      float patchN = cnoise(inst.xz * 0.045) * 0.5 + 0.5;
+      float h = grassLength * (0.55 + 0.6 * r2) * (0.75 + 0.5 * patchN);
+      h *= 1.0 - smoothstep(0.8, 1.0, length(inst.xz) / fieldRadius) * 0.7;
+
+      // --- wind: large gusts + small turbulence travelling along windDir
+      vec2 wp = inst.xz * turbulence - windDir * time * windSpeed;
+      float n1 = cnoise(wp);
+      float n2 = cnoise(wp * 3.7 - windDir * time * windSpeed * 2.0);
+      float gust = clamp(0.5 + 0.55 * n1, 0.0, 1.0) * 0.75 + (0.5 + 0.5 * n2) * 0.25;
+      vec2 bend = windDir * gust * windStrength * (0.6 + 0.8 * r3);
+      bend += (vec2(r2, r3) - 0.5) * 0.4;                                   // natural rest lean
+      bend += vec2(sin(time * 2.3 + r1 * 40.0), cos(time * 1.9 + r2 * 40.0)) * 0.04 * windSpeed;
+
+      // --- interaction: signed direction field from the RGBA deform texture
+      vec2 uv = inst.xz / (2.0 * fieldRadius) + 0.5;
+      vec4 def = texture2D(deformMap, uv);
+      bend += (def.rg + def.ba) * pushStrength;
+
+
+      float bl = length(bend);
+      if (bl > 3.0) { bend *= 3.0 / bl; bl = 3.0; }
+      float flatten = smoothstep(1.0, 3.0, bl);
+
+      // --- quadratic Bezier blade with preserved length
+      vec3 p0 = vec3(0.0);
+      vec3 p1 = vec3(bend.x * h * 0.12, h, bend.y * h * 0.12);
+      vec3 p2 = vec3(bend.x * h, h * (1.0 - 0.7 * flatten), bend.y * h);
+      MakePersistentLength(p0, p1, p2, h);
+
+      float t = position.y;
+      vec3 c = mix(mix(p0, p1, t), mix(p1, p2, t), t);
+      vec3 tangent = normalize(2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1));
+      vec3 world = inst.xyz + c + side * position.x * grassWidth * (0.7 + 0.6 * r3);
+
+      vec3 nrm = normalize(cross(side, tangent));
+      if (dot(nrm, cameraPosition - world) < 0.0) nrm = -nrm;            // face the viewer
+      nrm = normalize(nrm + side * position.x * 1.4);                    // fake rounded blade
+
+      vT = t; vRand = r1; vWind = gust; vPatch = patchN; vDeform = vec3(def.rg, length(def.ba));
+      vWorld = world; vNormal = nrm;
+      vClouds = clouds(world.xz);
+      vPL = pointLight(world, nrm);
+      gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+    }`,
+  fragmentShader: GLSL_COMMON + /* glsl */`
+    uniform int viewMode;
+    varying vec3 vWorld; varying vec3 vNormal; varying vec3 vDeform; varying vec3 vPL;
+    varying float vT, vRand, vWind, vPatch, vClouds;
+    void main(){
+      vec3 n = normalize(vNormal);
+      vec3 V = normalize(cameraPosition - vWorld);
+      vec3 col;
+      if (viewMode == 1)      col = vec3(vWind);
+      else if (viewMode == 2) col = n * 0.5 + 0.5;
+      else if (viewMode == 3) col = vec3(vDeform.rg * 0.5 + 0.5, clamp(vDeform.b, 0.0, 1.0)) * mix(0.4, 1.0, vT);
+      else if (viewMode == 4) col = mix(vec3(0.01, 0.03, 0.0), vec3(0.15, 0.5, 0.05), vT);
+      else {
+        vec3 base = vec3(0.012, 0.03, 0.006);
+        vec3 tipG = vec3(0.11, 0.30, 0.035);
+        vec3 tipD = vec3(0.30, 0.30, 0.07);
+        vec3 tip = mix(tipG, tipD, smoothstep(0.55, 0.95, vPatch) * 0.8) * (0.8 + 0.4 * vRand);
+        vec3 alb = mix(base, tip, smoothstep(0.0, 0.95, vT));
+        vec3 nn = normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.25));
+        float ndl = clamp(dot(nn, sunDir) * 0.6 + 0.4, 0.0, 1.0);
+        float ao = mix(0.25, 1.0, smoothstep(0.0, 0.8, vT));
+        vec3 H = normalize(sunDir + V);
+        float spec = pow(max(dot(nn, H), 0.0), 48.0) * 0.35 * vT;
+        float trans = pow(clamp(dot(V, -sunDir), 0.0, 1.0), 3.0) * vT * 0.8;
+        col = alb * (sunColor * ndl * vClouds + ambColor) * ao
+            + sunColor * vClouds * (spec * 0.15 + trans * alb * 1.5)
+            + alb * vPL * ao * 2.0 + vPL * 0.04 * vT;
+        col = applyFog(col, length(cameraPosition - vWorld));
+      }
+      gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
 });
 
+function bladeGeometry() {
+  const seg = 5, pos = [], idx = [];
+  for (let i = 0; i < seg; i++) {
+    const t = i / seg, w = 0.5 * Math.pow(1 - t, 0.75);
+    pos.push(-w, t, 0, w, t, 0);
+  }
+  pos.push(0, 1, 0);
+  for (let i = 0; i < seg - 1; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  const l = (seg - 1) * 2; idx.push(l, l + 1, seg * 2);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  return g;
+}
+
+// Grass is split into square chunks so the GPU can frustum-cull them.
+const grassGroup = new THREE.Group();
+scene.add(grassGroup);
+const CHUNK = 12;
+function rebuildGrass() {
+  for (const m of grassGroup.children) m.geometry.dispose();
+  grassGroup.clear();
+  const R = opts.fieldRadius;
+  opts.bladeCount = Math.round(opts.density * Math.PI * R * R);
+  const n = opts.bladeCount;
+  const buckets = new Map();
+  for (let i = 0; i < n; i++) {
+    let x, z;
+    for (;;) {
+      const th = Math.random() * Math.PI * 2, r = R * Math.sqrt(Math.random());
+      const edge = R * (0.92 + 0.08 * Math.sin(th * 5 + 1.3) * Math.cos(th * 3));
+      if (r < edge) { x = Math.cos(th) * r; z = Math.sin(th) * r; break; }
+    }
+    const key = Math.floor(x / CHUNK) + ',' + Math.floor(z / CHUNK);
+    let b = buckets.get(key); if (!b) buckets.set(key, b = []);
+    b.push(x, heightAt(x, z) - 0.03, z, Math.random());
+  }
+  for (const [key, arr] of buckets) {
+    const [cx, cz] = key.split(',').map(Number);
+    const blade = bladeGeometry();
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = blade.index;
+    g.setAttribute('position', blade.attributes.position);
+    g.setAttribute('inst', new THREE.InstancedBufferAttribute(new Float32Array(arr), 4));
+    g.instanceCount = arr.length / 4;
+    const mx = (cx + 0.5) * CHUNK, mz = (cz + 0.5) * CHUNK;
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(mx, heightAt(mx, mz), mz), CHUNK * 0.75 + 6);
+    grassGroup.add(new THREE.Mesh(g, grassMat));
+  }
+}
+rebuildGrass();
+
+/* =========================================================================
+   Characters – RobotExpressive (remote glTF) with a procedural fallback
+   ========================================================================= */
+let robotAsset = null, robotScale = 1;
+const PLAYER_H = 1.9;
+
+function tintMeshes(obj, kind) {
+  obj.traverse(o => {
+    if (!o.isMesh) return;
+    o.material = o.material.clone();
+    if (kind === 'enemy') {
+      o.material.color.multiply(new THREE.Color(1.0, 0.22, 0.18));
+      if (o.material.emissive) { o.material.emissive.set(0x2a0000); }
+    }
+  });
+}
+
+function makeRobotChar(kind) {
+  const model = SkeletonUtils.clone(robotAsset.scene);
+  model.scale.setScalar(robotScale * (kind === 'enemy' ? 0.9 : 1));
+  tintMeshes(model, kind);
+  const root = new THREE.Group();
+  root.add(model);
+  const mixer = new THREE.AnimationMixer(model);
+  const actions = {};
+  for (const clip of robotAsset.animations) actions[clip.name] = mixer.clipAction(clip);
+  let current = null, locked = false;
+  function play(name, fade = 0.2) {
+    const a = actions[name];
+    if (!a || a === current) return a;
+    if (current) current.fadeOut(fade);
+    a.reset().setEffectiveTimeScale(1).fadeIn(fade).play();
+    current = a;
+    return a;
+  }
+  play('Idle');
+  return {
+    root,
+    setMotion(speed) {
+      if (locked) return;
+      const a = play(speed < 0.4 ? 'Idle' : speed < 6.5 ? 'Walking' : 'Running');
+      if (a && current === actions.Walking) a.timeScale = speed / 4.2;
+      else if (a && current === actions.Running) a.timeScale = speed / 8.5;
+    },
+    update(dt) { mixer.update(dt); },
+    die() {
+      locked = true;
+      const a = play('Death', 0.15);
+      if (a) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+    },
+    dance() { locked = true; play('Dance', 0.3); },
+    revive() { locked = false; current = null; mixer.stopAllAction(); play('Idle', 0); },
+  };
+}
+
+function makeProcChar(kind) {
+  const enemy = kind === 'enemy';
+  const body = new THREE.MeshStandardMaterial({ color: enemy ? 0x5a1414 : 0xe9eef2, roughness: 0.45, metalness: 0.2 });
+  const dark = new THREE.MeshStandardMaterial({ color: enemy ? 0x1c0606 : 0x2f3a44, roughness: 0.6 });
+  const glow = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: enemy ? 0xff3a1a : 0x39a7ff, emissiveIntensity: 2.5 });
+  const root = new THREE.Group();
+  const rig = new THREE.Group(); root.add(rig);
+  const add = (geo, mat, x, y, z, parent = rig) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); parent.add(m); return m; };
+  add(new THREE.CapsuleGeometry(0.33, 0.45, 6, 14), body, 0, 1.08, 0);
+  const head = add(new THREE.SphereGeometry(0.3, 20, 14), body, 0, 1.72, 0);
+  add(new THREE.BoxGeometry(0.42, 0.11, 0.08), glow, 0, 0.02, 0.26, head);
+  if (enemy) {
+    for (let i = 0; i < 5; i++) {
+      const s = add(new THREE.ConeGeometry(0.07, 0.3, 6), dark, 0, 0.22, -0.05, head);
+      s.rotation.z = (i - 2) * 0.38; s.position.x = (i - 2) * 0.09;
+    }
+  } else {
+    add(new THREE.CylinderGeometry(0.015, 0.015, 0.3), dark, 0.14, 0.38, 0, head);
+    add(new THREE.SphereGeometry(0.045), glow, 0.14, 0.54, 0, head);
+  }
+  const limb = (x, y, len, w, mat) => {
+    const pivot = new THREE.Group(); pivot.position.set(x, y, 0); rig.add(pivot);
+    add(new THREE.CapsuleGeometry(w, len, 4, 8), mat, 0, -len / 2 - w * 0.5, 0, pivot);
+    return pivot;
+  };
+  const legL = limb(-0.16, 0.72, 0.5, 0.1, dark), legR = limb(0.16, 0.72, 0.5, 0.1, dark);
+  const armL = limb(-0.45, 1.38, 0.45, 0.08, body), armR = limb(0.45, 1.38, 0.45, 0.08, body);
+  if (enemy) root.scale.setScalar(0.92);
+  let phase = 0, speed = 0, mode = 'alive', modeT = 0;
+  return {
+    root,
+    setMotion(s) { speed = s; },
+    update(dt) {
+      modeT += dt;
+      if (mode === 'dead') {
+        rig.rotation.x = -Math.min(modeT * 3, 1) * Math.PI / 2;
+        rig.position.y = 0.25 * Math.min(modeT * 3, 1);
+        return;
+      }
+      if (mode === 'dance') {
+        rig.rotation.y = Math.sin(modeT * 6) * 0.6; armL.rotation.z = -2.6 + Math.sin(modeT * 10) * 0.3;
+        armR.rotation.z = 2.6 - Math.sin(modeT * 10) * 0.3; rig.position.y = Math.abs(Math.sin(modeT * 6)) * 0.2;
+        return;
+      }
+      const k = Math.min(speed / 5, 1.4);
+      phase += dt * (2 + speed * 1.6);
+      const s = Math.sin(phase);
+      legL.rotation.x = s * 0.8 * k; legR.rotation.x = -s * 0.8 * k;
+      armL.rotation.x = -s * 0.7 * k; armR.rotation.x = s * 0.7 * k;
+      rig.position.y = Math.abs(Math.cos(phase)) * 0.08 * k + Math.sin(modeT * 2) * 0.015;
+      rig.rotation.x = 0.12 * k;
+    },
+    die() { mode = 'dead'; modeT = 0; },
+    dance() { mode = 'dance'; modeT = 0; },
+    revive() { mode = 'alive'; modeT = 0; rig.rotation.set(0, 0, 0); rig.position.y = 0;
+               armL.rotation.set(0, 0, 0); armR.rotation.set(0, 0, 0); },
+  };
+}
+
+const makeChar = kind => robotAsset ? makeRobotChar(kind) : makeProcChar(kind);
+
+/* =========================================================================
+   Player
+   ========================================================================= */
+const player = {
+  char: null, pos: new THREE.Vector3(0, heightAt(0, 0), 0), vel: new THREE.Vector3(), knock: new THREE.Vector3(),
+  yaw: 0, hp: 3, invuln: 0, alive: true,
+};
+
+const keys = {};
+addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('input, select, textarea')) return;
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) dropBomb(); }
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+const tmpF = new THREE.Vector3(), tmpR = new THREE.Vector3(), tmpM = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+
+function angleLerp(a, b, t) {
+  let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+function clampToField(p, margin) {
+  const lim = opts.fieldRadius * 0.9 - margin, r = Math.hypot(p.x, p.z);
+  if (r > lim) { p.x *= lim / r; p.z *= lim / r; }
+}
+
+function updatePlayer(dt) {
+  if (!player.char) return;
+  tmpM.set(0, 0, 0);
+  if (player.alive) {
+    camera.getWorldDirection(tmpF); tmpF.y = 0; tmpF.normalize();
+    tmpR.crossVectors(tmpF, UP).normalize();
+    if (keys.w || keys.arrowup) tmpM.add(tmpF);
+    if (keys.s || keys.arrowdown) tmpM.sub(tmpF);
+    if (keys.a || keys.arrowleft) tmpM.sub(tmpR);
+    if (keys.d || keys.arrowright) tmpM.add(tmpR);
+    if (tmpM.lengthSq() > 0) tmpM.normalize().multiplyScalar(keys.shift ? 9 : 5.2);
+  }
+  player.vel.lerp(tmpM, 1 - Math.exp(-dt * 10));
+  player.knock.multiplyScalar(Math.exp(-dt * 4));
+  player.pos.addScaledVector(player.vel, dt).addScaledVector(player.knock, dt);
+  clampToField(player.pos, 0);
+  player.pos.y = heightAt(player.pos.x, player.pos.z);
+
+  const sp = Math.hypot(player.vel.x, player.vel.z);
+  if (sp > 0.3) player.yaw = angleLerp(player.yaw, Math.atan2(player.vel.x, player.vel.z), 1 - Math.exp(-dt * 12));
+  player.char.root.position.copy(player.pos);
+  player.char.root.rotation.y = player.yaw;
+  player.char.setMotion(sp);
+  player.char.update(dt);
+
+  if (player.invuln > 0) {
+    player.invuln -= dt;
+    player.char.root.visible = player.invuln <= 0 || Math.floor(player.invuln * 14) % 2 === 0;
+  } else player.char.root.visible = true;
+}
+
+/* =========================================================================
+   Particles (instanced pools)
+   ========================================================================= */
+class Pool {
+  constructor(geo, mat, max) {
+    this.mesh = new THREE.InstancedMesh(geo, mat, max);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.frustumCulled = false;
+    this.items = Array.from({ length: max }, () => ({ life: 0 }));
+    this.next = 0;
+    const c = new THREE.Color(0, 0, 0);
+    for (let i = 0; i < max; i++) { this.mesh.setColorAt(i, c); this.mesh.setMatrixAt(i, new THREE.Matrix4().makeScale(0, 0, 0)); }
+    scene.add(this.mesh);
+  }
+  spawn(o) { const p = this.items[this.next]; this.next = (this.next + 1) % this.items.length; Object.assign(p, o); return p; }
+}
+const fire = new Pool(new THREE.IcosahedronGeometry(1, 1),
+  new THREE.MeshBasicMaterial({ fog: false }), 320);   // solid (no blending): cools in colour and shrinks away
+const debris = new Pool(new THREE.BoxGeometry(1, 1, 1),
+  new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.2 }), 420);
+
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new THREE.Vector3(), _c = new THREE.Color();
+const HOT = new THREE.Color(3.2, 1.7, 0.5), WARM = new THREE.Color(1.4, 0.25, 0.02), EMBER = new THREE.Color(0.25, 0.03, 0.01);
+
+function updateParticles(dt) {
+  const fi = fire.items;
+  for (let i = 0; i < fi.length; i++) {
+    const p = fi[i];
+    if (p.life <= 0) { if (p.was) { fire.mesh.setMatrixAt(i, _m.makeScale(0, 0, 0)); p.was = false; } continue; }
+    p.was = true; p.life -= dt;
+    const k = Math.max(p.life / p.max, 0);
+    p.pos.addScaledVector(p.vel, dt); p.vel.multiplyScalar(Math.exp(-dt * 3)); p.vel.y += dt * 2.5;
+    const grow = Math.min(1, (1 - k) * 8 + 0.2);                  // quick pop-in
+    const s = p.size * (1.4 - k * 0.8) * grow * Math.min(1, k * 3);  // shrink to nothing at end of life
+    _m.compose(p.pos, _q.identity(), _s.set(s, s, s));
+    fire.mesh.setMatrixAt(i, _m);
+    _c.copy(EMBER).lerp(WARM, Math.min(1, k * 2)).lerp(HOT, Math.pow(k, 2));
+    fire.mesh.setColorAt(i, _c);
+  }
+  const de = debris.items;
+  for (let i = 0; i < de.length; i++) {
+    const p = de[i];
+    if (p.life <= 0) { if (p.was) { debris.mesh.setMatrixAt(i, _m.makeScale(0, 0, 0)); p.was = false; } continue; }
+    p.was = true; p.life -= dt;
+    p.vel.y -= 22 * dt;
+    p.pos.addScaledVector(p.vel, dt);
+    const gy = heightAt(p.pos.x, p.pos.z) + p.size * 0.5;
+    if (p.pos.y < gy) { p.pos.y = gy; p.vel.y *= -0.35; p.vel.x *= 0.6; p.vel.z *= 0.6; p.spin.multiplyScalar(0.6); }
+    p.rot.x += p.spin.x * dt; p.rot.y += p.spin.y * dt; p.rot.z += p.spin.z * dt;
+    const s = p.size * Math.min(1, p.life * 2);
+    _m.compose(p.pos, _q.setFromEuler(_e.set(p.rot.x, p.rot.y, p.rot.z)), _s.set(s, s, s));
+    debris.mesh.setMatrixAt(i, _m);
+  }
+  for (const pool of [fire, debris]) {
+    pool.mesh.instanceMatrix.needsUpdate = true;
+    if (pool.mesh.instanceColor) pool.mesh.instanceColor.needsUpdate = true;
+  }
+}
+
+const rnd = (a, b) => a + Math.random() * (b - a);
+const randDir = () => new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalize();
+
+function burst(pos, scale, palette) {
+  for (let i = 0; i < 26 * scale; i++) {
+    const d = randDir(); d.y = Math.abs(d.y) * 0.8 + 0.2;
+    const life = rnd(0.35, 0.8);
+    fire.spawn({ pos: pos.clone().addScaledVector(d, rnd(0, 0.6 * scale)), vel: d.multiplyScalar(rnd(3, 11) * scale),
+                 life, max: life, size: rnd(0.35, 0.8) * scale });
+  }
+  for (let i = 0; i < 30 * scale; i++) {
+    const d = randDir(); d.y = Math.abs(d.y) + 0.4;
+    const idx = debris.next;
+    debris.spawn({ pos: pos.clone().add(new THREE.Vector3(0, 0.3, 0)), vel: d.multiplyScalar(rnd(5, 15) * Math.sqrt(scale)),
+      rot: new THREE.Vector3(rnd(0, 6), rnd(0, 6), rnd(0, 6)), spin: randDir().multiplyScalar(rnd(4, 14)),
+      life: rnd(1.8, 3.6), size: rnd(0.08, 0.28) * (palette === 'enemy' ? 1.2 : 1) });
+    const cols = palette === 'enemy' ? [0x7a1010, 0x2a0a0a, 0xff4020, 0x444444] : [0x3b2a14, 0x2e4a12, 0x5a3d1a, 0x1e3008];
+    debris.mesh.setColorAt(idx, _c.set(cols[(Math.random() * cols.length) | 0]));
+  }
+}
 
 
-  </script>
+/* =========================================================================
+   Audio – tiny synthesised effects
+   ========================================================================= */
+let actx = null;
+let boomBuf = null;
+function ensureAudio() {
+  try {
+    if (!actx) {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      const dur = 1.4;                                   // build the explosion noise once, not per blast
+      boomBuf = actx.createBuffer(1, actx.sampleRate * dur, actx.sampleRate);
+      const d = boomBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 2.5);
+    }
+    if (actx.state !== 'running') actx.resume();
+  } catch { actx = null; }
+}
+// Browsers only allow audio after a gesture: set it up on the first click / key, not mid-explosion.
+addEventListener('pointerdown', ensureAudio, { once: true });
+addEventListener('keydown', ensureAudio, { once: true });
+let lastBoom = -1, boomStack = 0;
+function boom(vol = 1) {
+  if (!actx || !opts.sound) return;
+  const now = actx.currentTime;
+  if (now - lastBoom < 0.07) { boomStack++; return; }      // chain reaction: one sound for the burst
+  vol = Math.min(1.3, vol * (1 + boomStack * 0.15));
+  lastBoom = now; boomStack = 0;
+  const t = actx.currentTime, dur = 1.4;
+  const src = actx.createBufferSource(); src.buffer = boomBuf;
+  const f = actx.createBiquadFilter(); f.type = 'lowpass';
+  f.frequency.setValueAtTime(1800, t); f.frequency.exponentialRampToValueAtTime(70, t + dur);
+  const g = actx.createGain(); g.gain.setValueAtTime(0.9 * vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(f).connect(g).connect(actx.destination); src.start(t);
+  const o = actx.createOscillator(); o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(28, t + 0.5);
+  const og = actx.createGain(); og.gain.setValueAtTime(0.8 * vol, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.6);
+  o.connect(og).connect(actx.destination); o.start(t); o.stop(t + 0.6);
+}
 
+/* =========================================================================
+   Bombs & explosions
+   ========================================================================= */
+const MAX_BOMBS = 3, FUSE = 2.2;
+const bombs = [];
+const bombGeo = new THREE.BoxGeometry(0.6, 0.6, 0.6);
+let bombCooldown = 0;
+// Pre-made pool: creating a new material on the first drop forced a shader compile mid-game (big hitch).
+const bombPool = Array.from({ length: MAX_BOMBS }, () => {
+  const mat = new THREE.MeshStandardMaterial({ color: 0xc01010, emissive: 0xff1a0a, emissiveIntensity: 2, roughness: 0.35 });
+  const mesh = new THREE.Mesh(bombGeo, mat);
+  mesh.visible = false;
+  scene.add(mesh);
+  return { mesh, mat, used: false };
+});
+
+function dropBomb() {
+  if (!player.char || !player.alive || bombs.length >= MAX_BOMBS || bombCooldown > 0) return;
+  ensureAudio();
+  bombCooldown = 0.35;
+  const slot = bombPool.find(b => !b.used);
+  if (!slot) return;
+  slot.used = true;
+  const { mesh, mat } = slot;
+  const pos = player.pos.clone();
+  mesh.position.copy(pos).add(new THREE.Vector3(0, 1.6, 0));
+  mesh.rotation.set(0, 0, 0); mesh.scale.setScalar(1);
+  mesh.visible = true;
+  bombs.push({ mesh, mat, pos, slot, fuse: FUSE, vy: 0, on: false });
+  refreshHud();
+}
+
+function updateBombs(dt) {
+  bombCooldown -= dt;
+  for (let i = bombs.length - 1; i >= 0; i--) {
+    const b = bombs[i];
+    b.fuse -= dt;
+    // drop + bounce onto the hill
+    const gy = heightAt(b.pos.x, b.pos.z) + 0.3;
+    b.vy -= 25 * dt;
+    b.mesh.position.y += b.vy * dt;
+    if (b.mesh.position.y < gy) { b.mesh.position.y = gy; b.vy = Math.abs(b.vy) > 2 ? -b.vy * 0.35 : 0; }
+    b.mesh.rotation.y += dt * 1.5;
+    // blink faster as the fuse burns down
+    const rate = 2 + (1 - b.fuse / FUSE) * 14;
+    const on = Math.sin((FUSE - b.fuse) * rate * Math.PI * 2) > 0;
+    b.on = on;
+    b.mat.emissiveIntensity = on ? 3.5 : 0.15;
+    b.mesh.scale.setScalar(on ? 1.12 : 1);
+    if (b.fuse <= 0) {
+      b.mesh.visible = false; b.slot.used = false;
+      bombs.splice(i, 1);
+      explode(b.mesh.position.clone(), opts.blastRadius, opts.blastPower, 1.0, 'dirt', true);
+      refreshHud();
+    }
+  }
+}
+
+const rings = [];     // explosion pushes into the grass
+const flashes = [];   // point-light flashes
+let shake = 0;
+
+function explode(pos, radius, power, scale, palette, kills) {
+  rings.push({ x: pos.x, z: pos.z, t: 0, dur: 0.06, maxR: radius * 1.6, power });
+  flashes.push({ pos: pos.clone().add(new THREE.Vector3(0, 1.2, 0)), t: 0, i: 9 * scale });
+  burst(pos, scale, palette);
+  boom(Math.min(1, 0.5 + scale * 0.5));
+  const d = camera.position.distanceTo(pos);
+  shake = Math.max(shake, scale * 0.9 * Math.max(0.15, 1 - d / 60));
+
+  for (const e of enemies) {
+    if (e.dying >= 0) continue;
+    const dist = Math.hypot(e.pos.x - pos.x, e.pos.z - pos.z);
+    if (kills && dist < radius) e.dying = 0.02 + (dist / radius) * 0.1;
+    else if (dist < radius * 2) {
+      const f = (1 - (dist - radius) / radius) * 14;
+      e.knock.set(e.pos.x - pos.x, 0, e.pos.z - pos.z).normalize().multiplyScalar(f);
+    }
+  }
+  const pd = Math.hypot(player.pos.x - pos.x, player.pos.z - pos.z);
+  if (pd < radius * 1.4 && player.alive) {
+    player.knock.set(player.pos.x - pos.x, 0, player.pos.z - pos.z).normalize().multiplyScalar(12 * (1 - pd / (radius * 1.4)));
+  }
+}
+
+function updateBlasts(dt) {
+  for (let i = rings.length - 1; i >= 0; i--) { rings[i].t += dt; if (rings[i].t > rings[i].dur) rings.splice(i, 1); }
+  let best = null;
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i]; f.t += dt; f.cur = f.i * Math.exp(-f.t * 5);
+    if (f.cur < 0.02) { flashes.splice(i, 1); continue; }
+    if (!best || f.cur > best.cur) best = f;
+  }
+  if (best) { boomLight.position.copy(best.pos); boomLight.intensity = best.cur * 12; } else boomLight.intensity = 0;
+  shake *= Math.exp(-dt * 6);
+}
+
+/* =========================================================================
+   Enemies & game state
+   ========================================================================= */
+const enemies = [];
+const game = { state: 'sandbox', score: 0, kills: 0, elapsed: 0, spawnT: 0, combo: 0, comboT: 0 };
+let best = 0;
+try { best = +localStorage.getItem('meadow-best') || 0; } catch {}
+
+function spawnEnemy() {
+  const R = opts.fieldRadius * 0.86;
+  let x, z, tries = 0;
+  do {
+    const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * R;
+    x = Math.cos(a) * r; z = Math.sin(a) * r; tries++;
+  } while (Math.hypot(x - player.pos.x, z - player.pos.z) < Math.min(26, R * 0.9) && tries < 40);
+  const char = makeChar('enemy');
+  const pos = new THREE.Vector3(x, heightAt(x, z), z);
+  char.root.position.copy(pos);
+  char.root.scale.multiplyScalar(0.01);
+  scene.add(char.root);
+  const base = char.root.scale.x * 100;
+  enemies.push({ char, pos, vel: new THREE.Vector3(), knock: new THREE.Vector3(), yaw: 0, dying: -1,
+                 speed: 3.3 + Math.min(game.elapsed * 0.035, 3.2) + rnd(-0.4, 0.4), grow: 0, base });
+  rings.push({ x, z, t: 0, dur: 0.06, maxR: 3.5, power: 1.2 });
+  burst(pos, 0.35, 'dirt');
+}
+
+function removeEnemy(e) { scene.remove(e.char.root); enemies.splice(enemies.indexOf(e), 1); }
+
+function popup(pos, text) {
+  if (document.querySelectorAll('.pop').length >= 6) return;
+  const v = pos.clone().add(new THREE.Vector3(0, 2.2, 0)).project(camera);
+  if (v.z > 1) return;
+  const el = document.createElement('div');
+  el.className = 'pop'; el.textContent = text;
+  el.style.left = ((v.x + 1) / 2 * innerWidth) + 'px';
+  el.style.top = ((1 - v.y) / 2 * innerHeight) + 'px';
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 950);
+}
+
+function hurtPlayer(from) {
+  player.hp--; player.invuln = 1.6;
+  player.knock.set(player.pos.x - from.x, 0, player.pos.z - from.z).normalize().multiplyScalar(14);
+  const v = document.getElementById('vignette');
+  v.style.transition = 'none'; v.style.opacity = 1;
+  requestAnimationFrame(() => { v.style.transition = 'opacity .6s'; v.style.opacity = 0; });
+  refreshHud();
+  if (player.hp <= 0) gameOver();
+}
+
+const sep = new THREE.Vector3(), want = new THREE.Vector3();
+function updateEnemies(dt) {
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i];
+    if (e.grow < 1) { e.grow = Math.min(1, e.grow + dt * 2.5); e.char.root.scale.setScalar(e.base * (1 - Math.pow(1 - e.grow, 3))); }
+    if (e.dying >= 0) {
+      e.dying -= dt;
+      e.char.root.position.y = e.pos.y + Math.random() * 0.15;
+      if (e.dying < 0) {
+        explode(e.pos.clone(), opts.blastRadius, opts.blastPower, 1.0, 'enemy', true);
+        game.kills++;
+        if (game.comboT > 0) game.combo++; else game.combo = 1;
+        game.comboT = 1.5;
+        const pts = 100 * game.combo;
+        if (game.state === 'playing') { game.score += pts; popup(e.pos, game.combo > 1 ? `+${pts} ×${game.combo}` : `+${pts}`); }
+        removeEnemy(e);
+        refreshHud();
+      }
+      continue;
+    }
+    want.set(0, 0, 0);
+    if (game.state === 'playing' && player.alive) {
+      want.set(player.pos.x - e.pos.x, 0, player.pos.z - e.pos.z);
+      const d = want.length();
+      want.multiplyScalar(e.speed / Math.max(d, 0.001));
+      if (d < 1.15 && player.invuln <= 0) {
+        hurtPlayer(e.pos);
+        explode(e.pos.clone(), opts.blastRadius, opts.blastPower, 1.0, 'enemy', false);
+        removeEnemy(e);
+        continue;
+      }
+    }
+    sep.set(0, 0, 0);
+    for (const o of enemies) {
+      if (o === e) continue;
+      const dx = e.pos.x - o.pos.x, dz = e.pos.z - o.pos.z, dd = dx * dx + dz * dz;
+      if (dd < 2.6 && dd > 1e-4) sep.x += dx / dd * 2.5, sep.z += dz / dd * 2.5;
+    }
+    want.add(sep);
+    e.vel.lerp(want, 1 - Math.exp(-dt * 3));
+    e.knock.multiplyScalar(Math.exp(-dt * 3.5));
+    e.pos.addScaledVector(e.vel, dt).addScaledVector(e.knock, dt);
+    clampToField(e.pos, 0);
+    e.pos.y = heightAt(e.pos.x, e.pos.z);
+    const sp = Math.hypot(e.vel.x, e.vel.z);
+    if (sp > 0.3) e.yaw = angleLerp(e.yaw, Math.atan2(e.vel.x, e.vel.z), 1 - Math.exp(-dt * 8));
+    e.char.root.position.copy(e.pos);
+    e.char.root.rotation.y = e.yaw;
+    e.char.setMotion(game.state === 'playing' ? sp * 1.6 : 0);
+    e.char.update(dt);
+  }
+}
+
+function updateGame(dt) {
+  game.comboT -= dt;
+  if (game.state !== 'playing') return;
+  game.elapsed += dt;
+  game.spawnT -= dt;
+  const maxEnemies = Math.min(24, 3 + Math.floor(game.elapsed / 8) * 2);
+  if (game.spawnT <= 0 && enemies.length < maxEnemies) {
+    spawnEnemy();
+    game.spawnT = Math.max(0.55, 2.6 - game.elapsed * 0.03);
+  }
+  const s = Math.floor(game.elapsed), t = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  if (hud.time.textContent !== t) hud.time.textContent = t;
+}
+
+/* =========================================================================
+   UI
+   ========================================================================= */
+const $ = id => document.getElementById(id);
+const hud = { el: $('hud'), score: $('score'), time: $('time'), hearts: $('hearts'), bombs: $('bombs') };
+
+function refreshHud() {
+  hud.score.textContent = game.score;
+  hud.hearts.innerHTML = [0, 1, 2].map(i => `<div class="heart${i < player.hp ? '' : ' off'}"></div>`).join('');
+  hud.bombs.innerHTML = [0, 1, 2].map(i => `<div class="pip${i < MAX_BOMBS - bombs.length ? '' : ' off'}"></div>`).join('');
+}
+
+function clearEnemies() { for (const e of [...enemies]) removeEnemy(e); }
+
+function revivePlayer() {
+  player.hp = 3; player.alive = true; player.invuln = 0;
+  player.vel.set(0, 0, 0); player.knock.set(0, 0, 0);
+  player.char?.revive();
+}
+
+function startGame() {
+  ensureAudio();
+  clearEnemies();
+  revivePlayer();
+  Object.assign(game, { state: 'playing', score: 0, kills: 0, elapsed: 0, spawnT: 1.2, combo: 0, comboT: 0 });
+  hud.time.textContent = '0:00';
+  $('panel').hidden = true; $('over').hidden = true; hud.el.hidden = false;
+  refreshHud();
+  renderer.domElement.focus?.();
+}
+
+function gameOver() {
+  game.state = 'over';
+  player.alive = false;
+  player.char.die();
+  for (const e of enemies) if (e.dying < 0) e.char.dance();
+  if (game.score > best) { best = game.score; try { localStorage.setItem('meadow-best', best); } catch {} }
+  $('finalScore').textContent = game.score;
+  $('finalKills').textContent = game.kills;
+  $('bestScore').textContent = best;
+  $('overMsg').textContent = `You lasted ${hud.time.textContent} on the hills.`;
+  setTimeout(() => { if (game.state === 'over') $('over').hidden = false; }, 1300);
+}
+
+function backToMeadow() {
+  clearEnemies();
+  revivePlayer();
+  game.state = 'sandbox';
+  $('over').hidden = true; hud.el.hidden = true; $('panel').hidden = false;
+}
+
+$('startBtn').addEventListener('click', e => { e.currentTarget.blur(); startGame(); });
+$('againBtn').addEventListener('click', e => { e.currentTarget.blur(); startGame(); });
+$('meadowBtn').addEventListener('click', e => { e.currentTarget.blur(); backToMeadow(); });
+
+/* Performance: smoothed frame time for the FPS meter */
+const perf = { fps: 0, ema: 16.7, last: performance.now() };
+function measureFrame() {
+  const now = performance.now(), ft = now - perf.last;
+  perf.last = now;
+  if (ft > 250) return;                       // tab was hidden / hitch
+  perf.ema += (ft - perf.ema) * 0.05;
+  perf.fps = Math.round(1000 / perf.ema);
+}
+
+/* Performance monitor overlay (toggle in Settings > Performance) */
+const perfEl = document.createElement('div');
+perfEl.id = 'perf'; perfEl.hidden = !opts.showPerf;
+perfEl.innerHTML = '<canvas width="220" height="54"></canvas><div class="rows"></div>';
+document.body.appendChild(perfEl);
+const perfCtx = perfEl.querySelector('canvas').getContext('2d'), perfRows = perfEl.querySelector('.rows');
+const frameHist = new Float32Array(110); let histI = 0, perfT = 0, cpuAvg = 0;
+const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
+function perfMonitor(cpuMs) {
+  bladeInfo.total = opts.bladeCount.toLocaleString();
+  cpuAvg += (cpuMs - cpuAvg) * 0.05;
+  if (!opts.showPerf) return;
+  frameHist[histI = (histI + 1) % frameHist.length] = perf.ema;
+  perfT += 1;
+  if (perfT % 6) return;                                     // redraw ~10x per second
+  const w = 220, h = 54, cw = w / frameHist.length;
+  perfCtx.clearRect(0, 0, w, h);
+  perfCtx.fillStyle = 'rgba(255,255,255,.15)';
+  for (const ms of [16.7, 33.3]) perfCtx.fillRect(0, h - ms / 50 * h, w, 1);   // 60 / 30 fps lines
+  for (let i = 0; i < frameHist.length; i++) {
+    const ms = frameHist[(histI + 1 + i) % frameHist.length], bh = Math.min(ms / 50, 1) * h;
+    perfCtx.fillStyle = ms < 18 ? '#7ddc5a' : ms < 34 ? '#ffd23f' : '#ff5a4e';
+    perfCtx.fillRect(i * cw, h - bh, cw, bh);
+  }
+  const ri = renderer.info, pr = renderer.getPixelRatio();
+  const rows = [
+    ['FPS', perf.fps],
+    ['Frame', perf.ema.toFixed(1) + ' ms'],
+    ['CPU (JS)', cpuAvg.toFixed(1) + ' ms'],
+    ['Draw calls', ri.render.calls],
+    ['Triangles', fmt(ri.render.triangles)],
+    ['Blades', fmt(opts.bladeCount)],
+    ['Enemies', enemies.length],
+    ['Render size', Math.round(innerWidth * pr) + '×' + Math.round(innerHeight * pr)],
+  ];
+  perfRows.innerHTML = rows.map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join('');
+}
+
+/* lil-gui */
+const gui = new GUI({ title: 'Settings' });
+if (innerWidth < 1000) gui.close();
+
+const fG = gui.addFolder('Grass');
+fG.add(opts, 'view', Object.keys(VIEWS)).name('Debug view').onChange(v => grassMat.uniforms.viewMode.value = VIEWS[v]);
+fG.add(opts, 'grassLength', 0.3, 4).name('Blade length');
+fG.add(opts, 'grassWidth', 0.04, 0.3).name('Blade width');
+fG.add(opts, 'density', 2, 80, 0.5).name('Density (per m²)').listen().onFinishChange(rebuildGrass);
+const bladeInfo = { total: '' };
+fG.add(bladeInfo, 'total').name('Total blades').listen().disable();
+fG.add(opts, 'fieldRadius', 20, 80, 1).name('Field radius').onFinishChange(() => {
+  shared.fieldRadius.value = opts.fieldRadius; rebuildGrass(); clearDeform();
+});
+
+const fP = gui.addFolder('Performance');
+fP.add(opts, 'showPerf').name('Show performance').onChange(v => perfEl.hidden = !v);
+fP.add(opts, 'resolution', 0.5, 2, 0.05).name('Resolution').listen().onChange(setResolution);
+fP.close();
+
+const fW = gui.addFolder('Wind');
+fW.add(opts, 'windSpeed', 0, 3).name('Speed');
+fW.add(opts, 'windStrength', 0, 2).name('Strength');
+fW.add(opts, 'turbulence', 0.005, 0.4).name('Turbulence');
+fW.add(opts, 'windAngle', 0, 360, 1).name('Direction °');
+
+const fI = gui.addFolder('Interaction');
+fI.add(opts, 'pushStrength', 0, 3).name('Push strength');
+fI.add(opts, 'recoverChar', 0.01, 4).name('Recovery: characters');
+fI.add(opts, 'recoverBlast', 0.01, 4).name('Recovery: explosions');
+fI.add(opts, 'blastRadius', 3, 16).name('Blast radius');
+fI.add(opts, 'blastPower', 0.5, 3).name('Blast power');
+fI.add(opts, 'showDeform').name('Show deform map');
+fI.add(opts, 'sound').name('Sound');
+
+
+/* =========================================================================
+   Load character
+   ========================================================================= */
+function spawnPlayer() {
+  player.char = makeChar('player');
+  scene.add(player.char.root);
+  warmUpShaders();
+  $('loading').hidden = true;
+  refreshHud();
+}
+
+// Compile shaders for things that aren't on screen yet (bombs, enemies), so their first
+// appearance doesn't stall a frame. renderer.compile only visits visible objects.
+function warmUpShaders() {
+  for (const b of bombPool) b.mesh.visible = true;
+  const enemy = makeChar('enemy');
+  scene.add(enemy.root);
+  renderer.compile(scene, camera);
+  scene.remove(enemy.root);
+  for (const b of bombPool) b.mesh.visible = b.used;
+}
+{
+  let done = false;
+  const fallback = () => { if (done) return; done = true; spawnPlayer(); };
+  const timer = setTimeout(fallback, 9000);
+  new GLTFLoader().load('https://threejs.org/examples/models/gltf/RobotExpressive/RobotExpressive.glb', gltf => {
+    if (done) return;
+    clearTimeout(timer);
+    robotAsset = gltf;
+    const box = new THREE.Box3().setFromObject(gltf.scene);
+    robotScale = PLAYER_H / Math.max(box.max.y - box.min.y, 0.001);
+    done = true; spawnPlayer();
+  }, undefined, () => { clearTimeout(timer); fallback(); });
+}
+
+/* =========================================================================
+   Frame
+   ========================================================================= */
+const clock = new THREE.Clock();
+const camOffset = new THREE.Vector3(), shakeOff = new THREE.Vector3(), newTarget = new THREE.Vector3();
+const BOMB_RED = new THREE.Color(1.0, 0.05, 0.02), FLASH_ORANGE = new THREE.Color(1.0, 0.55, 0.18);
+
+function updateDeform(dt) {
+  let n = 0;
+  const stamp = (x, z, r, s) => { if (n < MAX_STAMPS) stampU[n++].set(x, z, r, s); };
+  if (player.char) stamp(player.pos.x, player.pos.z, 1.6, 1.0);
+  for (const e of enemies) stamp(e.pos.x, e.pos.z, 1.5 * Math.min(e.grow * 1.5, 1), 1.0);
+  for (const b of bombs) stamp(b.pos.x, b.pos.z, b.on ? 1.4 : 0.9, b.on ? 0.9 : 0.5);
+  let rn = 0;
+  for (const r of rings) {
+    if (rn >= MAX_RINGS) break;
+    ringU[rn++].set(r.x, r.z, r.maxR, r.power);
+  }
+  const u = deformMat.uniforms;
+  u.prevMap.value = rtRead.texture;
+  u.decayChar.value = Math.exp(-dt * opts.recoverChar);
+  u.decayBlast.value = Math.exp(-dt * opts.recoverBlast);
+  u.stampCount.value = n;
+  u.ringCount.value = rn;
+  renderer.setRenderTarget(rtWrite);
+  renderer.render(deformScene, quadCam);
+  renderer.setRenderTarget(null);
+  [rtRead, rtWrite] = [rtWrite, rtRead];
+  grassMat.uniforms.deformMap.value = rtRead.texture;
+}
+
+// Every light the grass sees costs a loop iteration on every blade vertex (millions per frame),
+// so chain reactions must not add 8 lights. Nearby flashes are merged and only the strongest
+// ACTIVE_LIGHTS are sent to the shaders.
+const ACTIVE_LIGHTS = 3, MERGE_DIST2 = 8 * 8;
+const lightCands = Array.from({ length: 64 }, () => ({ x: 0, y: 0, z: 0, w: 0, col: null }));
+function updateLights() {
+  let n = 0;
+  for (const b of bombs) {
+    if (n >= lightCands.length) break;
+    const c = lightCands[n++];
+    c.x = b.mesh.position.x; c.y = b.mesh.position.y + 0.4; c.z = b.mesh.position.z; c.w = b.on ? 1.6 : 0.1; c.col = BOMB_RED;
+  }
+  const firstFlash = n;
+  for (const f of flashes) {
+    let merged = false;
+    for (let j = firstFlash; j < n; j++) {                       // merge into a nearby flash cluster
+      const c = lightCands[j], dx = c.x - f.pos.x, dz = c.z - f.pos.z;
+      if (dx * dx + dz * dz < MERGE_DIST2) {
+        const t = f.cur / (c.w + f.cur);
+        c.x += (f.pos.x - c.x) * t; c.y += (f.pos.y - c.y) * t; c.z += (f.pos.z - c.z) * t;
+        c.w = Math.min(Math.max(c.w, f.cur) + Math.min(c.w, f.cur) * 0.3, 14);
+        merged = true; break;
+      }
+    }
+    if (!merged && n < lightCands.length) {
+      const c = lightCands[n++];
+      c.x = f.pos.x; c.y = f.pos.y; c.z = f.pos.z; c.w = f.cur; c.col = FLASH_ORANGE;
+    }
+  }
+  const top = lightCands.slice(0, n).sort((a, b) => b.w - a.w);
+  const count = Math.min(top.length, ACTIVE_LIGHTS);
+  for (let i = 0; i < count; i++) {
+    const c = top[i];
+    pLights[i].set(c.x, c.y, c.z, c.w);
+    pLightCol[i].copy(c.col);
+  }
+  shared.lightCount.value = count;
+}
+
+function updateCamera(dt) {
+  newTarget.copy(player.pos).y += 1.3;
+  camOffset.copy(controls.target);
+  controls.target.lerp(newTarget, 1 - Math.exp(-dt * 8));
+  camera.position.add(camOffset.subVectors(controls.target, camOffset));
+  controls.update();
+  const minY = heightAt(camera.position.x, camera.position.z) + 0.8;
+  if (camera.position.y < minY) camera.position.y = minY;
+  sky.position.copy(camera.position);
+}
+
+function frame() {
+  const cpu0 = performance.now();
+  renderer.info.reset();
+  const dt = Math.min(clock.getDelta(), 1 / 20);
+  shared.time.value += dt;
+
+  const a = opts.windAngle * Math.PI / 180;
+  shared.windDir.value.set(Math.sin(a), Math.cos(a));
+  shared.windSpeed.value = opts.windSpeed;
+  const gu = grassMat.uniforms;
+  gu.grassLength.value = opts.grassLength;
+  gu.grassWidth.value = opts.grassWidth;
+  gu.windStrength.value = opts.windStrength;
+  gu.turbulence.value = opts.turbulence;
+  gu.pushStrength.value = opts.pushStrength;
+  measureFrame();
+
+  updatePlayer(dt);
+  updateEnemies(dt);
+  updateBombs(dt);
+  updateBlasts(dt);
+  updateParticles(dt);
+  updateGame(dt);
+  updateLights();
+  updateDeform(dt);
+  updateCamera(dt);
+
+  shakeOff.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiplyScalar(shake);
+  camera.position.add(shakeOff);
+  renderer.render(scene, camera);
+  camera.position.sub(shakeOff);
+
+  if (opts.showDeform) {
+    const size = Math.min(236, innerWidth * 0.35);
+    debugMat.uniforms.map.value = rtRead.texture;
+    renderer.setScissorTest(true);
+    const y = innerHeight - size - 60;                                 // top-left, below the back links (viewport y counts from the bottom)
+    renderer.setViewport(16, y, size, size);
+    renderer.setScissor(16, y, size, size);
+    renderer.render(debugScene, quadCam);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, innerWidth, innerHeight);
+  }
+  perfMonitor(performance.now() - cpu0);
+}
+renderer.setAnimationLoop(frame);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
 </body>
 </html>

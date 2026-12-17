@@ -1,0 +1,2355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Two-pass empty-space skipping</title>
+<meta name="claude:search" content="An interactive three.js demo of two-pass empty-space skipping for GPU volume ray marching, shown as a race between a naive ray march and the two-pass method side by side. A debug camera watches the main camera fire rays into a volume: on one side every ray samples the whole box at full resolution; on the other a coarse pass over a max mipmap finds occupied blocks and records start and exit points, and the fine pass samples only between them. Live counters show fine and coarse samples per side. Datasets are real CT scans (a Visible Human head, a cerebral angiogram with an aneurysm, a foot and a bonsai tree) or your own raw volume file. Dark game-engine debug view with a side control panel.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical demo for graphics engineers and interviewers
+   IDEA a game engine's debug camera, split in two so the naive and two-pass ray marches race side by side
+   PICTURE the main camera, its frustum and rays seen from outside, with live sample counters over each half
+   COLOUR near-black ground, light ink, segment green #45d49b, probe yellow #ffd04d, a blue-to-red heat ramp for cost views
+   TYPE IBM Plex Sans throughout, tabular figures in readouts
+   LAYOUT laptop: viewport left, 360px control column right; phone: viewport on top (58%), controls scroll beneath */
+:root {
+  color-scheme: dark;
+  --bg: #090b0e;
+  --panel: #111419;
+  --raise: #181c23;
+  --line: #262c35;
+  --ink: #e8ecf1;
+  --muted: #929cab;
+  --green: #45d49b;
+  --yellow: #ffd04d;
+  --pink: #ff5c9a;
+}
+:root[data-theme=light], :root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+.backlinks { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+.backlinks a { color: var(--green); text-decoration: none; }
+.backlinks a:hover { text-decoration: underline; }
+html { height: 100%; overflow: hidden; background: var(--bg); }
+body {
+  margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink);
+  font: 14px/1.5 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: minmax(0, 1fr);
+}
+#view { position: relative; overflow: hidden; background: #07090b; }
+#view.drop::after { content: "Drop a .raw volume to load it"; position: absolute; inset: 12px; border: 2px dashed var(--yellow); border-radius: 12px; display: grid; place-items: center; color: var(--yellow); background: rgba(9,11,14,0.7); font-size: 16px; }
+#gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#gl:active { cursor: grabbing; }
+.ov { position: absolute; pointer-events: none; }
+.tl { top: 14px; left: max(16px, env(safe-area-inset-left, 0px)); max-width: min(470px, 62%); }
+.tl { background: rgba(9, 11, 14, 0.66); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 10px 12px; }
+h1 { font-size: 22px; line-height: 1.1; letter-spacing: -0.01em; margin: 0 0 6px; font-weight: 600; }
+#modeName { color: var(--yellow); font-weight: 600; font-size: 15px; }
+#modeDesc { color: #c3cbd6; margin: 2px 0 0; font-size: 13.5px; }
+#legend { width: 240px; max-width: 100%; margin-top: 8px; }
+#legend:empty { display: none; }
+.ramp { height: 9px; border-radius: 2px; background: linear-gradient(90deg, #0d0f33, #2159d9 25%, #1ac7b8 50%, #fad940 75%, #e62e1f); }
+.ramp-l { display: flex; justify-content: space-between; color: #c3cbd6; font-size: 13px; margin-top: 3px; gap: 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; color: #c3cbd6; }
+.chips i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.hr { display: flex; justify-content: space-between; gap: 18px; font-size: 13px; color: #c3cbd6; }
+.hr b { font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+#divider { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: rgba(255,255,255,0.75); cursor: ew-resize; touch-action: none; }
+#divider::before { content: ""; position: absolute; inset: 0 -12px; }
+#divider .knob { position: absolute; top: 50%; left: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: #e8ecf1; box-shadow: 0 1px 4px rgba(0,0,0,0.6); }
+#divider .knob::after { content: "‹ ›"; position: absolute; inset: 0; display: grid; place-items: center; color: #111; font-size: 13px; font-weight: 600; letter-spacing: 1px; }
+#divider .lab { position: absolute; top: 50%; margin-top: 22px; font-size: 13px; font-weight: 600; white-space: nowrap; padding: 2px 7px; border-radius: 4px; background: rgba(9,11,14,0.75); }
+#divider .lab.l { right: 10px; }
+#divider .lab.r { left: 10px; }
+#marker { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 2px solid var(--yellow); border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,0.7); pointer-events: none; }
+#loading, #error { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--ink); background: rgba(7, 9, 11, 0.55); font-size: 15px; }
+#error { background: var(--bg); }
+
+#panel {
+  overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line);
+  padding: 16px max(18px, env(safe-area-inset-right, 0px)) 28px 18px;
+}
+section { padding: 14px 0 12px; border-bottom: 1px solid var(--line); }
+section:first-child { padding-top: 0; }
+section:last-child { border-bottom: 0; }
+h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+.grp { color: var(--muted); font-size: 13px; margin: 10px 0 5px; }
+.modes, .dsets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.dsets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.modes button, .dsets button {
+  font: inherit; font-size: 13.5px; color: var(--ink); background: var(--raise); border: 1px solid var(--line);
+  border-radius: 7px; padding: 8px 8px 7px; min-height: 44px; cursor: pointer; text-align: left; line-height: 1.2;
+  display: flex; justify-content: space-between; align-items: center; gap: 4px;
+}
+.dsets button { min-height: 40px; }
+.modes button kbd { font: inherit; font-size: 13px; color: var(--muted); }
+.modes button:hover, .dsets button:hover { border-color: #3a4350; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--yellow); outline-offset: 1px; }
+.modes button[aria-pressed=true], .dsets button[aria-pressed=true] { background: #173a2d; border-color: var(--green); }
+.modes button[aria-pressed=true] kbd { color: var(--green); }
+#dsetDesc { color: #c3cbd6; font-size: 13px; margin: 8px 0 0; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; margin: 10px 0; }
+.row label { color: #cfd6e0; }
+.row .val { color: var(--yellow); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.row input[type=range], .row select { grid-column: 1 / -1; }
+input[type=range] { width: 100%; accent-color: var(--green); height: 24px; margin: 0; }
+select, input[type=number] { width: 100%; font: inherit; font-size: 16px; color: var(--ink); background: var(--raise); border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px; }
+input[type=file] { width: 100%; font: inherit; font-size: 14px; color: #c3cbd6; margin: 4px 0 8px; }
+.dims { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.dims label { color: var(--muted); font-size: 13px; display: grid; gap: 2px; }
+.check { display: flex; align-items: center; gap: 9px; margin: 9px 0; color: #cfd6e0; cursor: pointer; }
+.check input { width: 18px; height: 18px; accent-color: var(--green); margin: 0; flex: none; }
+.check:has(input:disabled) { opacity: 0.5; cursor: default; }
+.note { color: var(--muted); font-size: 13px; margin: 6px 0; }
+.btn { font: inherit; color: var(--ink); background: #173a2d; border: 1px solid #23704f; border-radius: 7px; padding: 9px 14px; min-height: 44px; cursor: pointer; }
+.btn:disabled { opacity: 0.6; cursor: progress; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
+.presets button { font: inherit; font-size: 13.5px; color: var(--ink); background: var(--raise); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; min-height: 36px; cursor: pointer; }
+.presets button:hover { border-color: #3a4350; }
+.presets button[aria-pressed=true] { border-color: var(--yellow); color: var(--yellow); }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 8px; }
+td { padding: 4px 0; color: #cfd6e0; border-top: 1px solid var(--line); }
+td:last-child { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+ol { padding-left: 18px; margin: 6px 0; color: #cfd6e0; }
+ol li { margin: 6px 0; }
+#status { color: var(--muted); font-size: 13px; }
+.modes.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.btn.sm { min-width: 78px; }
+.btn.ghost { background: var(--raise); border-color: var(--line); margin-top: 4px; }
+.chips i.ln { width: 14px; height: 3px; vertical-align: 3px; border-radius: 1px; }
+.chips i.dt { border-radius: 50%; }
+/* Side-by-side race: one overlay per half, positioned from JS */
+.half { position: absolute; pointer-events: none; }
+.read { position: absolute; top: 12px; left: 14px; max-width: calc(100% - 28px); background: rgba(9,11,14,0.78); border: 1px solid rgba(255,255,255,0.08); border-radius: 9px; padding: 8px 12px 9px; }
+.read .tag { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; font-size: 15px; font-weight: 600; line-height: 1.25; }
+.read .tag i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+#halfN .tag i { background: #9ea8b8; }
+#halfS .tag i { background: var(--green); }
+.read .done { font-size: 12.5px; font-weight: 600; color: #0b0e12; background: var(--yellow); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.read .cnt { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; margin-top: 3px; }
+.read .n { font-size: 28px; font-weight: 600; line-height: 1.1; color: var(--ink); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.read .nl { font-size: 13px; color: #c3cbd6; }
+.read .cn { font-size: 13px; color: #c3cbd6; font-variant-numeric: tabular-nums; }
+.read .cn b { font-weight: 600; }
+.read .cn .y, .read .cn.f { color: var(--yellow); }
+.read .cn .g { color: var(--green); }
+.read .ph { font-size: 13px; color: #c3cbd6; margin-top: 2px; }
+.read .ph b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.read .ph.c b { color: var(--green); }
+.read .ph.f b { color: var(--yellow); }
+.read .res { font-size: 14px; font-weight: 600; color: var(--green); margin-top: 4px; }
+.read .res .sub { font-size: 13px; font-weight: 500; color: #c3cbd6; }
+#halfN .res { color: #c3cbd6; font-weight: 500; }
+.half .cap { position: absolute; left: 14px; bottom: 70px; max-width: min(430px, calc(100% - 28px)); font-size: 13.5px; color: #c3cbd6; background: rgba(9,11,14,0.62); border-radius: 7px; padding: 6px 10px; }
+.camlab { position: absolute; transform: translate(-50%, -175%); font-size: 13px; color: var(--ink); background: rgba(9,11,14,0.78); border: 1px solid rgba(255,255,255,0.12); padding: 1px 7px; border-radius: 4px; white-space: nowrap; }
+#splitLine { position: absolute; background: rgba(255,255,255,0.16); pointer-events: none; }
+.bar { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); width: min(680px, calc(100% - 24px));
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 12px; align-items: center;
+  background: rgba(9,11,14,0.86); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 5px 12px 5px 5px; }
+.bar .btn { min-height: 40px; padding: 6px 12px; }
+.bar select { width: auto; min-height: 40px; padding: 6px 8px; }
+#tick { font-size: 13px; color: #c3cbd6; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 8.5em; text-align: right; }
+.read .sh { display: none; }
+#view.compact .read { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 3px 9px 4px; top: 6px; left: 8px; max-width: calc(100% - 16px); }
+#view.compact .read .tag { font-size: 13.5px; }
+#view.compact .read .cnt { margin-top: 0; }
+#view.compact .read .n { font-size: 18px; }
+#view.compact .read .lg, #view.compact .read .ph, #view.compact .cap, #view.compact #tick { display: none; }
+#view.compact .read .sh { display: inline; }
+#view.compact .read .res { font-size: 13px; margin-top: 0; flex-basis: 100%; }
+#view.compact .read .res .sub { display: inline; }
+#view.compact .read .res .sub::before { content: ", "; }
+#view.stacked .bar { left: 0; right: 0; bottom: 0; width: auto; transform: none; border-radius: 0; border-width: 1px 0 0; padding: 5px 16px 5px 8px; }
+#view.compact .bar { grid-template-columns: auto minmax(0, 1fr) auto; }
+#intro h1 { font-size: 21px; margin-bottom: 8px; }
+#intro .chips { margin: 4px 0 6px; }
+#preview { display: block; width: 100%; aspect-ratio: 3 / 2; background: #07090b; border: 1px solid var(--line); border-radius: 7px; cursor: crosshair; touch-action: none; }
+#preview:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+.pvnote { margin: 6px 0 10px; }
+#intro { border-bottom: 0; padding-bottom: 6px; }
+details.tab { border-top: 1px solid var(--line); }
+details.tab:last-of-type { border-bottom: 1px solid var(--line); }
+details.tab > summary {
+  list-style: none; display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 4px 0;
+  cursor: pointer; font-weight: 600; font-size: 15px; user-select: none; -webkit-tap-highlight-color: transparent;
+}
+details.tab > summary::-webkit-details-marker { display: none; }
+details.tab > summary::after {
+  content: ""; margin-left: auto; flex: none; width: 8px; height: 8px; margin-right: 4px;
+  border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+  transform: translateY(-2px) rotate(45deg); transition: transform 0.15s;
+}
+details.tab[open] > summary::after { transform: translateY(2px) rotate(-135deg); }
+details.tab > summary:hover::after { border-color: var(--ink); }
+details.tab > summary em { font-style: normal; font-weight: 400; font-size: 13.5px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details.tab > summary:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; border-radius: 4px; }
+.tabbody { padding: 0 0 14px; color: #cfd6e0; font-size: 14px; }
+.tabbody > p:first-child { margin-top: 0; }
+.tabbody h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 16px 0 4px; }
+.tabbody .row:first-child { margin-top: 0; }
+ol.steps { padding-left: 20px; }
+ol.steps li { margin: 8px 0; line-height: 1.45; }
+.kc { white-space: nowrap; }
+.kc.b { color: #5c9eff; } .kc.g { color: #45d49b; } .kc.y { color: #ffd04d; }
+
+@media (max-width: 760px) {
+  body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 68% minmax(0, 1fr); }
+  #panel { border-left: 0; border-top: 1px solid var(--line); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  #intro h1 { font-size: 18px; }
+}
+</style>
+</head>
+<body>
+<main id="view">
+  <canvas id="gl" aria-label="Two debug-camera views of the main camera tracing the same rays: without skipping on one side, with empty-space skipping on the other"></canvas>
+  <!-- Main-camera views, switched off for now; the code that drives them is kept. -->
+  <div class="ov tl" hidden>
+    <div id="modeName"></div>
+    <p id="modeDesc"></p>
+    <div id="legend"></div>
+  </div>
+  <div id="divider" hidden><span class="lab l" id="labL">Naive</span><span class="lab r" id="labR">Two-pass</span><span class="knob"></span></div>
+  <div id="marker" hidden></div>
+
+  <div class="half" id="halfN">
+    <div class="read">
+      <div class="tag"><i></i><span class="lg">Without skipping</span><span class="sh">Naive</span><span class="done" id="nDone" hidden></span></div>
+      <div class="cnt"><span class="n" id="nTot">0</span><span class="nl">samples</span><span class="cn f">all fine</span></div>
+      <div class="ph f" id="nPh"></div>
+      <div class="res" id="nRes" hidden></div>
+    </div>
+    <div class="cap" id="nCap"></div>
+    <div class="camlab" id="nCam" hidden>Main camera</div>
+  </div>
+  <div class="half" id="halfS">
+    <div class="read">
+      <div class="tag"><i></i><span class="lg">With empty-space skipping</span><span class="sh">Two-pass</span><span class="done" id="sDone" hidden></span></div>
+      <div class="cnt"><span class="n" id="sTot">0</span><span class="nl">samples</span><span class="cn" id="sSplit"></span></div>
+      <div class="ph" id="sPh"></div>
+      <div class="res" id="sRes" hidden></div>
+    </div>
+    <div class="cap" id="sCap"></div>
+    <div class="camlab" id="sCam" hidden>Main camera</div>
+  </div>
+  <div id="splitLine"></div>
+  <div class="bar">
+    <button class="btn sm" id="dbgPlay" type="button">Pause</button>
+    <input type="range" id="dbgTime" min="0" max="1000" step="1" aria-label="Animation time">
+    <span id="tick"></span>
+    <select id="dbgSpeed" aria-label="Playback speed">
+      <option value="0.5">0.5×</option>
+      <option value="1">1×</option>
+      <option value="2">2×</option>
+    </select>
+  </div>
+  <div id="loading">Loading three.js…</div>
+  <div id="error" hidden></div>
+</main>
+
+<aside id="panel">
+  <section id="intro">
+    <p class="backlinks"><a href="index.html">← Portfolio</a></p>
+    <h1>Two-pass empty-space skipping</h1>
+    <canvas id="preview" tabindex="0" aria-label="The main camera's image. Click or drag to choose which rays are traced; arrow keys work too."></canvas>
+    <p class="note pvnote" id="pvNote"></p>
+    <div class="chips" id="legend2"></div>
+  </section>
+
+  <section hidden>
+    <h2>Debug view</h2>
+    <div class="grp">Viewpoint</div>
+    <div class="modes two" id="viewpoint">
+      <button type="button" data-vp="0"><span>Main camera</span></button>
+      <button type="button" data-vp="1"><span>Debug camera</span><kbd>D</kbd></button>
+    </div>
+    <p class="note" id="modesNote" hidden>The views below choose what the main camera's image shows. During the coarse pass it shows the blocks it reads.</p>
+    <div class="grp">Rendering</div>
+    <div class="modes" id="modesRender"></div>
+    <div class="grp">Samples per ray (cost)</div>
+    <div class="modes" id="modesCost"></div>
+    <div class="grp">Coarse pass</div>
+    <div class="modes" id="modesCoarse"></div>
+    <label class="check" style="margin-top:12px"><input type="checkbox" id="split"> Split view: naive on the left, two-pass on the right</label>
+  </section>
+
+  <details class="tab" id="tabHow" open>
+    <summary>How it works</summary>
+    <div class="tabbody">
+      <p>A plain ray marcher samples the whole volume at full resolution, including the empty space around the object. This one does the work in two passes.</p>
+      <ol class="steps">
+        <li><b>Max mipmap.</b> The volume is split into blocks, 8 voxels on a side by default. Each block stores the highest density inside it, plus a one-voxel border so samples near its edges are covered. If that maximum is below the visibility threshold, nothing in the block can appear in the image, so the block counts as empty.</li>
+        <li><b>Coarse pass.</b> Each ray marches the mipmap <span class="kc b">(blue)</span>, stepping from one block boundary to the next. Every block the ray crosses is read once, and none can be stepped over. Entering an occupied block records an entry point, and the next empty block records the exit. Each ray keeps a list of these segments <span class="kc g">(green)</span>, however many it finds. Both passes run in one shader, so the list stays in the shader's local memory and nothing is written out between them.</li>
+        <li><b>Fine pass.</b> The ray marches the full-resolution volume only between those points <span class="kc y">(yellow)</span>, two samples per voxel, compositing front to back. It stops once the colour is nearly opaque.</li>
+      </ol>
+      <h3>Why some segments are empty or long</h3>
+      <p class="note">The mipmap says only that something visible lies somewhere in a block, not where. A ray that clips the empty corner of an occupied block still gets a segment, and the fine pass finds nothing in it. A ray that runs along a surface crosses many occupied blocks in a row and gets one long segment. A block also counts as occupied when data sits just past its edge, because a sample near the edge blends in voxels from next door.</p>
+      <p class="note">All of this costs extra fine samples but never loses one: every visible sample still lands inside a segment, so the image is the same. Smaller blocks (in Options) give tighter segments but take more coarse steps.</p>
+      <h3>Reading the views</h3>
+      <p class="note">Both halves trace the same rays from the main camera and start together. On each tick every ray takes one sample, coarse or fine, in lockstep like threads in a GPU warp. The left half samples the whole box at full resolution. The right half runs the coarse pass, then the fine pass. Both produce the same image; the counts show how many samples each one needed.</p>
+    </div>
+  </details>
+
+  <details class="tab" id="tabData">
+    <summary>Dataset <em id="dsName"></em></summary>
+    <div class="tabbody">
+      <div class="dsets" id="dsets"></div>
+      <p id="dsetDesc"></p>
+      <div id="fileBox" hidden>
+        <input type="file" id="rawFile" accept=".raw,.dat,.bin,.vol">
+        <div class="dims">
+          <label>Width<input type="number" id="dimX" min="2" inputmode="numeric"></label>
+          <label>Height<input type="number" id="dimY" min="2" inputmode="numeric"></label>
+          <label>Depth<input type="number" id="dimZ" min="2" inputmode="numeric"></label>
+        </div>
+        <div class="row">
+          <label for="rawType">Voxel type</label>
+          <select id="rawType">
+            <option value="uint8">uint8</option>
+            <option value="uint16">uint16, little-endian</option>
+            <option value="int16">int16, little-endian</option>
+            <option value="float32">float32</option>
+          </select>
+        </div>
+        <button class="btn" id="loadRaw" type="button">Load volume</button>
+        <p class="note" id="rawMsg">Raw voxels with no header, x varying fastest and equal spacing on every axis. A name like skull_256x256x256_uint8.raw fills in the size and type for you, and you can also drop a file on the viewport. The file never leaves your browser.</p>
+      </div>
+    </div>
+  </details>
+
+  <details class="tab" id="tabOpts">
+    <summary>Options</summary>
+    <div class="tabbody">
+      <div class="row">
+        <label for="dbgRays">Rays shown</label>
+        <select id="dbgRays">
+          <option value="row">A row across the image</option>
+          <option value="grid">A grid over the whole image</option>
+          <option value="one">One ray</option>
+        </select>
+      </div>
+
+      <h3>Coarse pass</h3>
+      <div class="row">
+        <label for="block">Mip block size</label>
+        <select id="block">
+          <option value="4">4 voxels</option>
+          <option value="8">8 voxels</option>
+          <option value="16">16 voxels</option>
+        </select>
+      </div>
+      <p class="note">Bigger blocks mean fewer coarse steps but looser segments, so the fine pass does more work.</p>
+      <label class="check"><input type="checkbox" id="wire"> Outline occupied blocks</label>
+
+      <h3>Fine pass</h3>
+      <label class="check"><input type="checkbox" id="ert"> Early ray termination</label>
+
+      <h3>Display</h3>
+      <div class="row">
+        <label for="scale">Render scale</label>
+        <select id="scale">
+          <option value="0.5">50%</option>
+          <option value="0.75">75%</option>
+          <option value="1">100%</option>
+        </select>
+      </div>
+      <table><tr><td>Frame rate</td><td id="sFps">–</td></tr></table>
+      <div id="status"></div>
+    </div>
+  </details>
+</aside>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+<script>
+(() => {
+const $ = (id) => document.getElementById(id);
+function fail(msg) {
+  $('error').textContent = msg;
+  $('error').hidden = false;
+  $('loading').hidden = true;
+}
+if (typeof THREE === 'undefined') { fail('three.js could not be loaded. Check your connection and reload the page.'); return; }
+
+// ---------------------------------------------------------------------------
+// Modes
+// ---------------------------------------------------------------------------
+const M = { FINAL: 0, NAIVE: 1, ERROR: 2, SAMP_SKIP: 3, SAMP_NAIVE: 4, OCC: 5, SEGS: 6, SKIPPED: 7, COARSE: 8, BG: 98, STATS: 99 };
+const MODES = [
+  { id: 0, group: 'modesRender', label: 'Two-pass', name: 'Final image (two-pass)', short: 'Two-pass', split: [1, 0], legend: 'none',
+    desc: 'The fine pass marches only inside the segments the coarse pass found.' },
+  { id: 1, group: 'modesRender', label: 'Naive', name: 'Reference: naive ray march', short: 'Naive', split: [1, 0], legend: 'none',
+    desc: 'Every ray is marched at full resolution from where it enters the volume box to where it leaves.' },
+  { id: 2, group: 'modesRender', label: 'Error', name: 'Error vs naive, amplified 20×', short: 'Error', split: [1, 2], legend: 'error',
+    desc: 'Black means skipping changed nothing. A fixed coarse step can miss thin detail in clipped block corners: try the angiogram, or a larger step.' },
+  { id: 3, group: 'modesCost', label: 'Two-pass', name: 'Fine samples per ray, two-pass', short: 'Two-pass', split: [4, 3], legend: 'fine',
+    desc: 'Full-resolution samples the two-pass renderer takes for each pixel.' },
+  { id: 4, group: 'modesCost', label: 'Naive', name: 'Fine samples per ray, naive', short: 'Naive', split: [4, 3], legend: 'fine',
+    desc: 'Full-resolution samples a naive march takes for each pixel. Rays that hit nothing still pay for the whole box.' },
+  { id: 8, group: 'modesCost', label: 'Coarse', name: 'Coarse samples per ray', short: 'Coarse', split: null, legend: 'coarse',
+    desc: 'Coarse samples read a tiny texture and do no shading, so they cost far less than fine samples.' },
+  { id: 5, group: 'modesCoarse', label: 'Blocks', name: 'Occupied blocks (max mipmap)', short: 'Blocks', split: null, legend: 'none',
+    desc: 'The first occupied block along each ray. Move the threshold and blocks appear or vanish with no rebuild.' },
+  { id: 6, group: 'modesCoarse', label: 'Segments', name: 'Segments recorded per ray', short: 'Segments', split: null, legend: 'segs',
+    desc: 'Separate non-empty runs the coarse pass found.' },
+  { id: 7, group: 'modesCoarse', label: 'Skipped', name: 'Share of each ray skipped', short: 'Skipped', split: null, legend: 'skipped',
+    desc: 'How much of each ray\'s path through the volume box the fine pass never samples.' },
+];
+const modeById = (id) => MODES.find((m) => m.id === id);
+
+// Colour maps: control points [density, r, g, b, extinction per voxel].
+const PALETTES = {
+  head: { name: 'CT: skin, soft tissue, bone', pts: [
+    [0.00, 0.80, 0.52, 0.42, 0.02], [0.30, 0.86, 0.58, 0.48, 0.03], [0.34, 0.90, 0.80, 0.70, 0.9], [0.45, 0.95, 0.91, 0.82, 2.0], [1.00, 1.00, 0.98, 0.94, 2.6]] },
+  foot: { name: 'CT: soft tissue, bone', pts: [
+    [0.00, 0.82, 0.50, 0.42, 0.02], [0.28, 0.88, 0.58, 0.48, 0.05], [0.36, 0.92, 0.84, 0.72, 1.0], [0.55, 0.96, 0.93, 0.85, 2.2], [1.00, 1.00, 0.98, 0.94, 2.6]] },
+  angio: { name: 'Angiogram: contrast-filled vessels', pts: [
+    [0.00, 0.60, 0.10, 0.10, 0.2], [0.30, 0.82, 0.22, 0.18, 1.2], [0.70, 0.96, 0.60, 0.48, 2.2], [1.00, 1.00, 0.92, 0.85, 2.8]] },
+  bonsai: { name: 'Botanical: leaves, wood, pot', pts: [
+    [0.00, 0.30, 0.24, 0.16, 0.2], [0.14, 0.34, 0.30, 0.18, 0.3], [0.17, 0.38, 0.60, 0.26, 0.6], [0.24, 0.42, 0.66, 0.28, 0.8], [0.28, 0.52, 0.38, 0.24, 1.4], [0.42, 0.58, 0.42, 0.28, 1.8], [0.70, 0.80, 0.46, 0.30, 2.2], [1.00, 0.84, 0.52, 0.36, 2.4]] },
+  ct: { name: 'CT: tissue, organ, vessel, bone', pts: [
+    [0.00, 0.86, 0.60, 0.50, 0.035], [0.28, 0.86, 0.60, 0.50, 0.035], [0.40, 0.78, 0.32, 0.30, 0.35], [0.52, 0.78, 0.32, 0.30, 0.35],
+    [0.57, 0.95, 0.22, 0.20, 0.4], [0.66, 0.95, 0.22, 0.20, 0.4], [0.73, 0.96, 0.93, 0.86, 2.5], [1.00, 0.96, 0.93, 0.86, 2.5]] },
+  heat: { name: 'Heat', pts: [
+    [0.00, 0.30, 0.04, 0.10, 0.04], [0.25, 0.58, 0.07, 0.14, 0.12], [0.45, 0.90, 0.30, 0.07, 0.35],
+    [0.65, 1.00, 0.63, 0.16, 0.9], [0.85, 1.00, 0.90, 0.56, 1.8], [1.00, 1.00, 1.00, 0.95, 2.6]] },
+  botanical: { name: 'Botanical: soil, pot, foliage, wood', pts: [
+    [0.00, 0.28, 0.20, 0.14, 0.5], [0.24, 0.30, 0.22, 0.15, 0.7], [0.29, 0.78, 0.42, 0.27, 1.6], [0.37, 0.78, 0.42, 0.27, 1.6],
+    [0.42, 0.34, 0.58, 0.22, 0.5], [0.53, 0.42, 0.67, 0.27, 0.5], [0.58, 0.47, 0.34, 0.24, 1.8], [1.00, 0.54, 0.40, 0.29, 1.8]] },
+  grey: { name: 'Greyscale', pts: [
+    [0.00, 0.50, 0.53, 0.58, 0.02], [0.30, 0.72, 0.74, 0.78, 0.15], [0.60, 0.88, 0.89, 0.92, 0.6], [1.00, 1.00, 1.00, 1.00, 1.6]] },
+};
+
+// Datasets: real CT scans from the Open SciVis Datasets collection (klacansky.com/open-scivis-datasets),
+// stored as gzipped uint8 voxels and decompressed in the browser.
+const DATASETS = [
+  { id: 'head', label: 'Head CT', name: 'Head CT (Visible Male)', palette: 'head', url: 'assets/volumes/vis_male_128x256x256_uint8.raw.gz',
+    dims: [128, 256, 256], spacing: [1.578, 0.996, 1.008], orient: { perm: [0, 2, 1], flip: [false, true, false] },
+    desc: 'CT of a male head from the Visible Human Project: skull, jaw, spine and soft tissue. National Library of Medicine.',
+    presets: [['Skull', 0.36, 1], ['Skin and skull', 0.2, 0.6], ['Dense bone', 0.5, 1]] },
+  { id: 'vessels', label: 'Angiogram', name: 'Cerebral angiogram (aneurysm)', palette: 'angio', url: 'assets/volumes/aneurism_256x256x256_uint8.raw.gz',
+    dims: [256, 256, 256], spacing: [1, 1, 1],
+    desc: 'Rotational X-ray angiogram of the arteries in half a head, with an aneurysm. Over 99% of the box is empty, so skipping pays off most here. Philips Research, Hamburg.',
+    presets: [['Vessels', 0.3, 1], ['Large vessels', 0.6, 1], ['Faint vessels', 0.12, 1]] },
+  { id: 'foot', label: 'Foot', name: 'Foot CT', palette: 'foot', url: 'assets/volumes/foot_256x256x256_uint8.raw.gz',
+    dims: [256, 256, 256], spacing: [1, 1, 1],
+    desc: 'Rotational X-ray scan of a human foot, with bone inside soft tissue. Philips Research, Hamburg.',
+    presets: [['Bones', 0.4, 1], ['Bone and skin', 0.12, 0.6], ['Soft tissue', 0.06, 0.4]] },
+  { id: 'bonsai', label: 'Bonsai', name: 'Bonsai tree CT', palette: 'bonsai', url: 'assets/volumes/bonsai_256x256x256_uint8.raw.gz',
+    dims: [256, 256, 256], spacing: [1, 1, 1],
+    desc: 'CT scan of a real bonsai: thin leaves and branches over a dense pot, with lots of empty space between. S. Roettger, University of Stuttgart.',
+    presets: [['Tree and pot', 0.15, 1], ['Branches', 0.28, 1], ['Everything', 0.06, 0.6]] },
+  { id: 'file', label: 'Your .raw file', name: 'Your volume', palette: 'grey', file: true,
+    desc: 'Load a raw volume from disk, for example one of the Open SciVis datasets.',
+    presets: [['Low', 0.12, 0.6], ['Medium', 0.3, 1], ['High', 0.55, 1]] },
+];
+const dsetById = (id) => DATASETS.find((d) => d.id === id);
+
+const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const state = {
+  dataset: 'head', palette: 'ct', mode: 0, split: false, splitX: 0.5, block: 8, traversal: 1, coarseFactor: 0.5,
+  fineVox: 0.5, threshold: 0.55, opacity: 1.0, shade: true, ert: true, jitter: true, scale: 0.75, wire: false,
+  debugCam: true, dbgRays: 'row', dbgSpeed: 1, dbgVolume: true, moveMain: false,
+};
+
+// ---------------------------------------------------------------------------
+// Renderer
+// ---------------------------------------------------------------------------
+const view = $('view');
+const canvas = $('gl');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+} catch (e) {
+  fail('This demo needs WebGL2, which this browser or device does not provide.');
+  return;
+}
+if (!renderer.capabilities.isWebGL2) { fail('This demo needs WebGL2, which this browser or device does not provide.'); return; }
+renderer.autoClear = false;
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+const MAX_3D = renderer.getContext().getParameter(renderer.getContext().MAX_3D_TEXTURE_SIZE);
+
+const camera = new THREE.PerspectiveCamera(38, 1.5, 0.01, 50);
+// The main camera's image is seen on its image plane, so it keeps a fixed 3:2 shape in the debug view.
+const MAIN_ASPECT = 1.5;
+const target = new THREE.Vector3();
+const sph = new THREE.Spherical().setFromVector3(new THREE.Vector3(0.95, 0.3, -1.35));
+
+const fsScene = new THREE.Scene();
+const fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const fsGeom = new THREE.BufferGeometry();
+fsGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+const quad = new THREE.Mesh(fsGeom);
+quad.frustumCulled = false;
+fsScene.add(quad);
+
+const scene3d = new THREE.Scene();
+const bounds = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+  new THREE.LineBasicMaterial({ color: 0x8a96a8, transparent: true, opacity: 0.35, depthTest: false })
+);
+scene3d.add(bounds);
+const wire = new THREE.LineSegments(
+  new THREE.BufferGeometry(),
+  new THREE.LineBasicMaterial({ color: 0x45d49b, transparent: true, opacity: 0.22, depthTest: false })
+);
+wire.visible = false;
+scene3d.add(wire);
+
+// ---------------------------------------------------------------------------
+// Shaders
+// ---------------------------------------------------------------------------
+const VERT = `
+precision highp float;
+in vec3 position;
+void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }
+`;
+
+const COMMON = `
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler3D;
+
+uniform vec2 uResolution;
+uniform mat4 uInvViewProj;
+uniform vec3 uCamPos;
+uniform vec3 uBox;        // world size of the volume box (longest side 1)
+uniform sampler3D uOcc;   // max mipmap, one texel per coarse block
+uniform vec3 uOccSize;    // blocks per axis
+uniform vec3 uCellScale;  // voxels per axis / block size: texture space to block space
+uniform float uThreshold;
+
+// Rays live in texture space, where the volume fills the unit cube. The ray
+// parameter t stays in world units, so steps are the same length on every axis.
+void getRay(out vec3 ro, out vec3 rd, out vec3 rdW) {
+  vec2 ndc = gl_FragCoord.xy / uResolution * 2.0 - 1.0;
+  vec4 p = uInvViewProj * vec4(ndc, 1.0, 1.0);
+  p.xyz /= p.w;
+  rdW = normalize(p.xyz - uCamPos);
+  rdW += vec3(equal(rdW, vec3(0.0))) * 1e-7;
+  ro = uCamPos / uBox + 0.5;
+  rd = rdW / uBox;
+}
+
+bool rayBox(vec3 ro, vec3 rd, out float tn, out float tfar) {
+  vec3 inv = 1.0 / rd;
+  vec3 t0 = (vec3(0.0) - ro) * inv;
+  vec3 t1 = (vec3(1.0) - ro) * inv;
+  vec3 tmin = min(t0, t1);
+  vec3 tmax = max(t0, t1);
+  tn = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
+  tfar = min(min(tmax.x, tmax.y), tmax.z);
+  return tfar > tn;
+}
+
+bool occupied(ivec3 c) { return texelFetch(uOcc, c, 0).r > uThreshold; }
+ivec3 cellAt(vec3 p) { return clamp(ivec3(floor(p * uCellScale)), ivec3(0), ivec3(uOccSize) - 1); }
+
+// Exact traversal of the coarse blocks a ray crosses (Amanatides and Woo 3D DDA).
+struct Walk { ivec3 cell; ivec3 stp; vec3 tDelta; vec3 tMax; };
+Walk walkStart(vec3 ro, vec3 rd, float tn) {
+  Walk w;
+  vec3 q = (ro + rd * tn) * uCellScale;
+  vec3 dq = rd * uCellScale;
+  w.cell = clamp(ivec3(floor(q)), ivec3(0), ivec3(uOccSize) - 1);
+  w.stp = ivec3(sign(dq));
+  w.tDelta = abs(1.0 / dq);
+  w.tMax = tn + (vec3(w.cell) + max(vec3(w.stp), 0.0) - q) / dq;
+  w.tMax = mix(w.tMax, vec3(1e30), vec3(equal(w.stp, ivec3(0))));
+  return w;
+}
+float walkNextT(Walk w) { return min(min(w.tMax.x, w.tMax.y), w.tMax.z); }
+int walkStep(inout Walk w, out float t) {
+  if (w.tMax.x <= w.tMax.y && w.tMax.x <= w.tMax.z) { t = w.tMax.x; w.cell.x += w.stp.x; w.tMax.x += w.tDelta.x; return 0; }
+  if (w.tMax.y <= w.tMax.z) { t = w.tMax.y; w.cell.y += w.stp.y; w.tMax.y += w.tDelta.y; return 1; }
+  t = w.tMax.z; w.cell.z += w.stp.z; w.tMax.z += w.tDelta.z; return 2;
+}
+bool walkInside(Walk w) { return all(greaterThanEqual(w.cell, ivec3(0))) && all(lessThan(w.cell, ivec3(uOccSize))); }
+`;
+
+// The two-pass renderer, in one shader. The coarse loop marches the max mipmap and builds the ray's
+// list of entry and exit points in local memory; the fine loop then marches the full-resolution
+// volume only inside them. Nothing is written out between the passes. Also every debug view; the
+// views the page draws are compiled as their own small programs (FINAL_ONLY, OCC_ONLY) so each one
+// only reserves the registers it needs.
+const FRAG_FINE = `${COMMON}
+// VARIANT
+#define M_FINAL 0
+#define M_NAIVE 1
+#define M_ERROR 2
+#define M_SAMP_SKIP 3
+#define M_SAMP_NAIVE 4
+#define M_OCC 5
+#define M_SEGS 6
+#define M_SKIPPED 7
+#define M_COARSE 8
+#define M_BG 98
+#define M_STATS 99
+
+uniform sampler3D uVol;
+uniform sampler2D uTF;
+uniform float uCoarseStep;
+uniform int uTraversal;
+uniform vec3 uDims;
+uniform float uOpacity;
+uniform float uStep;
+uniform float uStepVoxels;
+uniform int uMode;
+uniform int uModeL;
+uniform float uSplitX;
+uniform bool uShade;
+uniform bool uERT;
+uniform bool uJitter;
+uniform bool uOccMono;
+uniform float uMaxSamples;
+uniform float uMaxCoarse;
+uniform float uDiffGain;
+
+layout(location = 0) out vec4 oColor;
+
+vec3 gRdW;
+
+vec3 ramp(float x) {
+  x = clamp(x, 0.0, 1.0);
+  vec3 c0 = vec3(0.05, 0.06, 0.20), c1 = vec3(0.13, 0.35, 0.85), c2 = vec3(0.10, 0.78, 0.72);
+  vec3 c3 = vec3(0.98, 0.85, 0.25), c4 = vec3(0.90, 0.18, 0.12);
+  if (x < 0.25) return mix(c0, c1, x / 0.25);
+  if (x < 0.5)  return mix(c1, c2, (x - 0.25) / 0.25);
+  if (x < 0.75) return mix(c2, c3, (x - 0.5) / 0.25);
+  return mix(c3, c4, (x - 0.75) / 0.25);
+}
+
+// Transfer function: colour and extinction from a 256-entry table, fully transparent
+// at or below the threshold, so "block max > threshold" means "could be visible".
+vec4 transfer(float d) {
+  if (d <= uThreshold) return vec4(0.0);
+  vec4 tf = textureLod(uTF, vec2(d * (255.0 / 256.0) + 0.5 / 256.0, 0.5), 0.0);
+  return vec4(tf.rgb, tf.a * 3.0 * smoothstep(uThreshold, uThreshold + 0.03, d) * uOpacity);
+}
+
+vec3 shade(vec3 c, vec3 p) {
+  vec3 h = 1.0 / uDims;
+  vec3 g = vec3(
+    textureLod(uVol, p + vec3(h.x, 0.0, 0.0), 0.0).r - textureLod(uVol, p - vec3(h.x, 0.0, 0.0), 0.0).r,
+    textureLod(uVol, p + vec3(0.0, h.y, 0.0), 0.0).r - textureLod(uVol, p - vec3(0.0, h.y, 0.0), 0.0).r,
+    textureLod(uVol, p + vec3(0.0, 0.0, h.z), 0.0).r - textureLod(uVol, p - vec3(0.0, 0.0, h.z), 0.0).r);
+  float gl = length(g);
+  if (gl < 1e-4) return c * 0.75;
+  float ndl = abs(dot(g / gl, gRdW));
+  return c * (0.3 + 0.7 * ndl) + pow(ndl, 32.0) * 0.22;
+}
+
+// Pass 1: the coarse march, filling the list S with [entry, exit] pairs. The list holds 16 segments;
+// the bundled datasets need at most 13 (with 4-voxel blocks). A ray that found more would extend its
+// last segment, which costs fine samples but cannot change the image. The list is kept small because
+// it lives in each pixel's local memory for the whole shader.
+#define SLOTS 16
+float S[2 * SLOTS];
+int nSeg;
+bool inside, overflowed;
+float coarseSamples;
+
+void openSeg(float t) {
+  if (nSeg == SLOTS) { nSeg = SLOTS - 1; overflowed = true; }
+  else S[2 * nSeg] = t;
+  inside = true;
+}
+void closeSeg(float t) {
+  S[2 * nSeg + 1] = t;
+  nSeg++;
+  inside = false;
+}
+void coarsePass(vec3 ro, vec3 rd, float tn, float tfar) {
+  nSeg = 0; inside = false; overflowed = false; coarseSamples = 0.0;
+  if (uTraversal == 0) {
+    // Fixed large step. An occupied sample opens a segment one step back,
+    // since the occupied run may have started anywhere since the last sample.
+    float t = tn;
+    for (int i = 0; i < 4096; i++) {
+      if (t > tfar) break;
+      bool occ = occupied(cellAt(ro + rd * t));
+      coarseSamples += 1.0;
+      if (occ && !inside) openSeg(max(tn, t - uCoarseStep));
+      else if (!occ && inside) closeSeg(t);
+      t += uCoarseStep;
+    }
+  } else {
+    // Block boundary to block boundary.
+    Walk w = walkStart(ro, rd, tn);
+    float tCur = tn;
+    for (int i = 0; i < 2048; i++) {
+      bool occ = occupied(w.cell);
+      coarseSamples += 1.0;
+      if (occ && !inside) openSeg(tCur);
+      else if (!occ && inside) closeSeg(tCur);
+      if (walkNextT(w) >= tfar) break;
+      walkStep(w, tCur);
+      if (!walkInside(w)) break;
+    }
+  }
+  if (inside) closeSeg(tfar);
+}
+
+// Pass 2: march the segments in S, or with whole = true the whole box (the naive march). Samples sit at t = tn + (k + j) * uStep, the
+// same positions a naive march uses, so the two methods can be compared exactly.
+// j is a per-pixel offset in [0, 1) that turns wood-grain banding into fine dither.
+float segStart(int i, bool whole, float tn) { return whole ? tn : S[2 * i]; }
+float segEnd(int i, bool whole, float tfar) { return whole ? tfar : S[2 * i + 1]; }
+vec4 marchSegs(vec3 ro, vec3 rd, float tn, float tfar, bool whole, out float samples) {
+  vec4 acc = vec4(0.0);
+  samples = 0.0;
+  int n = whole ? 1 : nSeg;
+  if (n == 0) return acc;
+  float j = 0.0;
+  if (uJitter) {
+    uvec2 q = uvec2(gl_FragCoord.xy);
+    uint h = q.x * 1664525u + q.y * 22695477u + 1013904223u;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    j = float(h >> 8) / 16777216.0;
+  }
+  // The current segment's exit sits in a register; the list is read once per segment.
+  int seg = 0;
+  float k = max(0.0, ceil((segStart(0, whole, tn) - tn) / uStep - j));
+  float tEnd = min(segEnd(0, whole, tfar), tfar);
+  for (int it = 0; it < 8192; it++) {
+    float t = tn + (k + j) * uStep;
+    if (t > tEnd) {
+      seg++;
+      if (seg >= n) break;
+      k = max(k, ceil((segStart(seg, whole, tn) - tn) / uStep - j));
+      tEnd = min(segEnd(seg, whole, tfar), tfar);
+      continue;
+    }
+    vec3 p = ro + rd * t;
+    float d = textureLod(uVol, p, 0.0).r;
+    samples += 1.0;
+    vec4 s = transfer(d);
+    if (s.a > 0.0) {
+      float a = 1.0 - exp(-s.a * uStepVoxels);
+      vec3 c = uShade ? shade(s.rgb, p) : s.rgb;
+      acc.rgb += (1.0 - acc.a) * a * c;
+      acc.a += (1.0 - acc.a) * a;
+      if (uERT && acc.a > 0.99) break;
+    }
+    k += 1.0;
+  }
+  return acc;
+}
+
+float hash31(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+
+vec3 occView(vec3 ro, vec3 rd, float tn, float tfar, vec3 bg) {
+  Walk w = walkStart(ro, rd, tn);
+  vec3 tmin = min((vec3(0.0) - ro) / rd, (vec3(1.0) - ro) / rd);
+  int axis = tn <= 0.0 ? -1 : (tmin.x >= tmin.y && tmin.x >= tmin.z ? 0 : (tmin.y >= tmin.z ? 1 : 2));
+  float tCur = tn;
+  for (int i = 0; i < 2048; i++) {
+    if (occupied(w.cell)) {
+      vec3 lc = clamp((ro + rd * tCur) * uCellScale - vec3(w.cell), 0.0, 1.0);
+      vec3 e = min(lc, 1.0 - lc);
+      float edge = 1.0;
+      if (axis == 0) edge = min(e.y, e.z);
+      else if (axis == 1) edge = min(e.x, e.z);
+      else if (axis == 2) edge = min(e.x, e.y);
+      vec3 base = uOccMono ? mix(vec3(0.14, 0.46, 0.36), vec3(0.30, 0.80, 0.60), hash31(vec3(w.cell)))
+                           : mix(vec3(0.20, 0.70, 0.55), vec3(0.95, 0.78, 0.32), hash31(vec3(w.cell)));
+      float face = axis == 0 ? 0.82 : (axis == 1 ? 1.0 : (axis == 2 ? 0.66 : 0.8));
+      vec3 col = base * face;
+      return mix(col, col * 0.3, 1.0 - smoothstep(0.025, 0.06, edge));
+    }
+    if (walkNextT(w) >= tfar) break;
+    axis = walkStep(w, tCur);
+    if (!walkInside(w)) break;
+  }
+  return bg;
+}
+
+vec3 segColour(int n, bool overflow, vec3 bg) {
+  if (overflow) return vec3(1.0, 0.36, 0.60);
+  if (n == 0) return bg * 0.6;
+  if (n == 1) return vec3(0.25, 0.55, 1.0);
+  if (n == 2) return vec3(0.27, 0.83, 0.61);
+  if (n == 3) return vec3(1.0, 0.82, 0.30);
+  return vec3(1.0, 0.55, 0.2);
+}
+
+void main() {
+  vec3 ro, rd;
+  getRay(ro, rd, gRdW);
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec3 bg = mix(vec3(0.028, 0.035, 0.045), vec3(0.085, 0.10, 0.125), uv.y);
+#if defined(FINAL_ONLY) || defined(OCC_ONLY)
+  float tn0, tf0;
+  if (!rayBox(ro, rd, tn0, tf0)) { oColor = vec4(bg, 1.0); return; }
+#ifdef OCC_ONLY
+  oColor = vec4(occView(ro, rd, tn0, tf0, bg), 1.0);
+#else
+  coarsePass(ro, rd, tn0, tf0);
+  float s0;
+  vec4 acc0 = marchSegs(ro, rd, tn0, tf0, false, s0);
+  oColor = vec4(acc0.rgb + (1.0 - acc0.a) * bg, 1.0);
+#endif
+#else
+  int mode = (uSplitX > 0.0 && gl_FragCoord.x < uSplitX) ? uModeL : uMode;
+  if (mode == M_BG) { oColor = vec4(bg, 1.0); return; }
+  float tn, tfar;
+  if (!rayBox(ro, rd, tn, tfar)) {
+    oColor = mode == M_STATS ? vec4(0.0) : vec4(bg, 1.0);
+    return;
+  }
+
+  if (mode == M_OCC) { oColor = vec4(occView(ro, rd, tn, tfar, bg), 1.0); return; }
+
+  float sNaive = 0.0;
+  if (mode == M_NAIVE || mode == M_SAMP_NAIVE) {
+    vec4 acc = marchSegs(ro, rd, tn, tfar, true, sNaive);
+    oColor = mode == M_NAIVE ? vec4(acc.rgb + (1.0 - acc.a) * bg, 1.0) : vec4(ramp(sNaive / uMaxSamples), 1.0);
+    return;
+  }
+
+  coarsePass(ro, rd, tn, tfar);
+  int n = nSeg;
+
+  if (mode == M_SEGS) { oColor = vec4(segColour(n, overflowed, bg), 1.0); return; }
+  if (mode == M_COARSE) { oColor = vec4(ramp(coarseSamples / uMaxCoarse), 1.0); return; }
+  if (mode == M_SKIPPED) {
+    float cov = 0.0;
+    for (int i = 0; i < SLOTS; i++) {
+      if (i >= n) break;
+      cov += max(0.0, min(S[2 * i + 1], tfar) - max(S[2 * i], tn));
+    }
+    oColor = vec4(ramp(1.0 - clamp(cov / max(tfar - tn, 1e-6), 0.0, 1.0)), 1.0);
+    return;
+  }
+
+  float sSkip = 0.0;
+  vec4 accS = marchSegs(ro, rd, tn, tfar, false, sSkip);
+  vec3 cS = accS.rgb + (1.0 - accS.a) * bg;
+  if (mode == M_FINAL) { oColor = vec4(cS, 1.0); return; }
+  if (mode == M_SAMP_SKIP) { oColor = vec4(ramp(sSkip / uMaxSamples), 1.0); return; }
+
+  vec4 accN = marchSegs(ro, rd, tn, tfar, true, sNaive);
+  vec3 cN = accN.rgb + (1.0 - accN.a) * bg;
+  vec3 d3 = abs(clamp(cS, 0.0, 1.0) - clamp(cN, 0.0, 1.0));
+  float diff = max(d3.r, max(d3.g, d3.b));
+  if (mode == M_STATS) { oColor = vec4(sSkip, sNaive, coarseSamples, diff); return; }
+
+  vec3 base = vec3(dot(cN, vec3(0.299, 0.587, 0.114))) * 0.22;
+  oColor = vec4(diff > 0.0 ? ramp(0.15 + 0.85 * clamp(diff * uDiffGain, 0.0, 1.0)) : base, 1.0);
+#endif
+}
+`;
+
+const FRAG_BLIT = `
+precision highp float;
+uniform sampler2D uTex;
+uniform sampler2D uTexB;
+uniform vec2 uScreen;
+uniform vec2 uOffset;
+uniform float uFade;
+uniform float uMix;
+out vec4 oColor;
+void main() {
+  vec2 uv = (gl_FragCoord.xy - uOffset) / uScreen;
+  vec3 c = texture(uTex, uv).rgb;
+  if (uMix > 0.0) c = mix(c, texture(uTexB, uv).rgb, uMix);
+  oColor = vec4(c * uFade, 1.0);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Materials, transfer function table and render targets
+// ---------------------------------------------------------------------------
+const tfData = new Uint8Array(256 * 4);
+const tfTex = new THREE.DataTexture(tfData, 256, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+tfTex.minFilter = tfTex.magFilter = THREE.LinearFilter;
+tfTex.wrapS = tfTex.wrapT = THREE.ClampToEdgeWrapping;
+
+const common = {
+  uResolution: { value: new THREE.Vector2(1, 1) },
+  uInvViewProj: { value: new THREE.Matrix4() },
+  uCamPos: { value: new THREE.Vector3() },
+  uBox: { value: new THREE.Vector3(1, 1, 1) },
+  uOcc: { value: null },
+  uOccSize: { value: new THREE.Vector3(16, 16, 16) },
+  uCellScale: { value: new THREE.Vector3(16, 16, 16) },
+  uThreshold: { value: state.threshold },
+};
+const raw = { glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, vertexShader: VERT };
+const matFine = new THREE.RawShaderMaterial({
+  ...raw, fragmentShader: FRAG_FINE,
+  uniforms: {
+    ...common,
+    uVol: { value: null }, uTF: { value: tfTex }, uCoarseStep: { value: 0.03 }, uTraversal: { value: 1 },
+    uDims: { value: new THREE.Vector3(128, 128, 128) }, uOpacity: { value: 1 }, uStep: { value: 0.004 }, uStepVoxels: { value: 0.5 },
+    uMode: { value: 0 }, uModeL: { value: 1 }, uSplitX: { value: 0 }, uShade: { value: true }, uERT: { value: true }, uJitter: { value: true }, uOccMono: { value: false },
+    uMaxSamples: { value: 400 }, uMaxCoarse: { value: 60 }, uDiffGain: { value: 20 },
+  },
+});
+// The same shader cut down to one view each, sharing matFine's uniforms.
+const matFinal = new THREE.RawShaderMaterial({ ...raw, fragmentShader: FRAG_FINE.replace('// VARIANT', '#define FINAL_ONLY'), uniforms: matFine.uniforms });
+const matOcc = new THREE.RawShaderMaterial({ ...raw, fragmentShader: FRAG_FINE.replace('// VARIANT', '#define OCC_ONLY'), uniforms: matFine.uniforms });
+const matBlit = new THREE.RawShaderMaterial({
+  ...raw, fragmentShader: FRAG_BLIT,
+  uniforms: { uTex: { value: null }, uTexB: { value: null }, uScreen: { value: new THREE.Vector2(1, 1) }, uOffset: { value: new THREE.Vector2(0, 0) }, uFade: { value: 1 }, uMix: { value: 0 } },
+});
+
+const rtColor = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+matBlit.uniforms.uTex.value = rtColor.texture;
+// What the main camera sees while the debug camera is in use, shown on its image plane.
+const rtMain = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+// The same two views as the coarse pass sees them: occupied mip blocks only.
+const rtMainCoarse = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+const rtColorCoarse = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+matBlit.uniforms.uTexB.value = rtColorCoarse.texture;
+
+const smooth = (t) => t * t * (3 - 2 * t);
+function paletteAt(pts, d) {
+  if (d <= pts[0][0]) return pts[0];
+  for (let j = 1; j < pts.length; j++) {
+    if (d <= pts[j][0]) {
+      const a = pts[j - 1], b = pts[j], t = smooth((d - a[0]) / Math.max(1e-6, b[0] - a[0]));
+      return a.map((v, i) => v + (b[i] - v) * t);
+    }
+  }
+  return pts[pts.length - 1];
+}
+function buildTF() {
+  const pts = PALETTES[state.palette].pts;
+  for (let i = 0; i < 256; i++) {
+    const c = paletteAt(pts, i / 255);
+    tfData[i * 4] = Math.round(c[1] * 255);
+    tfData[i * 4 + 1] = Math.round(c[2] * 255);
+    tfData[i * 4 + 2] = Math.round(c[3] * 255);
+    tfData[i * 4 + 3] = Math.round(Math.min(1, c[4] / 3) * 255);
+  }
+  tfTex.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const len3 = (a) => Math.hypot(a[0], a[1], a[2]);
+
+// ---------------------------------------------------------------------------
+// Max mipmap. Each block stores the max over its voxels plus a one-voxel border,
+// which is the whole footprint trilinear filtering can read from inside it.
+// Built separably: max along x, then y, then z.
+// ---------------------------------------------------------------------------
+function buildOccupancy(src, dims, B) {
+  const [nx, ny, nz] = dims;
+  const cx = Math.ceil(nx / B), cy = Math.ceil(ny / B), cz = Math.ceil(nz / B);
+  const span = (c, n) => [Math.max(0, c * B - 1), Math.min(n - 1, (c + 1) * B)];
+  const a = new Uint8Array(cx * ny * nz);
+  for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) {
+    const row = nx * (y + ny * z), out = cx * (y + ny * z);
+    for (let c = 0; c < cx; c++) {
+      const [x0, x1] = span(c, nx);
+      let m = 0;
+      for (let x = x0; x <= x1; x++) { const v = src[row + x]; if (v > m) m = v; }
+      a[out + c] = m;
+    }
+  }
+  const b = new Uint8Array(cx * cy * nz);
+  for (let z = 0; z < nz; z++) for (let c = 0; c < cy; c++) {
+    const [y0, y1] = span(c, ny);
+    for (let i = 0; i < cx; i++) {
+      let m = 0;
+      for (let y = y0; y <= y1; y++) { const v = a[i + cx * (y + ny * z)]; if (v > m) m = v; }
+      b[i + cx * (c + cy * z)] = m;
+    }
+  }
+  const occ = new Uint8Array(cx * cy * cz);
+  for (let c = 0; c < cz; c++) {
+    const [z0, z1] = span(c, nz);
+    for (let j = 0; j < cy; j++) for (let i = 0; i < cx; i++) {
+      let m = 0;
+      for (let z = z0; z <= z1; z++) { const v = b[i + cx * (j + cy * z)]; if (v > m) m = v; }
+      occ[i + cx * (j + cy * c)] = m;
+    }
+  }
+  return { occ, C: [cx, cy, cz] };
+}
+
+function make3DTexture(data, d, filter) {
+  const tex = new THREE.Data3DTexture(data, d[0], d[1], d[2]);
+  tex.format = THREE.RedFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.minFilter = tex.magFilter = filter;
+  tex.wrapS = tex.wrapT = tex.wrapR = THREE.ClampToEdgeWrapping;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// ---------------------------------------------------------------------------
+// Volume state
+// ---------------------------------------------------------------------------
+let vol = null, dims = [1, 1, 1], maxDim = 1, box = [1, 1, 1], volTex = null;
+let occ = null, occC = [1, 1, 1], occTex = null, volVersion = 0;
+
+function rebuildOccupancy() {
+  const t0 = performance.now();
+  const res = buildOccupancy(vol, dims, state.block);
+  occ = res.occ; occC = res.C;
+  volVersion++;
+  if (occTex) occTex.dispose();
+  occTex = make3DTexture(occ, occC, THREE.NearestFilter);
+  common.uOcc.value = occTex;
+  common.uOccSize.value.set(occC[0], occC[1], occC[2]);
+  common.uCellScale.value.set(dims[0] / state.block, dims[1] / state.block, dims[2] / state.block);
+  rebuildWire();
+  return performance.now() - t0;
+}
+
+function setVolume(data, d, label, how, spacing = [1, 1, 1]) {
+  vol = data; dims = d; maxDim = Math.max(...d);
+  const ext = d.map((v, i) => v * spacing[i]), maxExt = Math.max(...ext);
+  box = ext.map((v) => v / maxExt);
+  if (volTex) volTex.dispose();
+  volTex = make3DTexture(data, d, THREE.LinearFilter);
+  matFine.uniforms.uVol.value = volTex;
+  matFine.uniforms.uDims.value.set(d[0], d[1], d[2]);
+  common.uBox.value.set(box[0], box[1], box[2]);
+  bounds.scale.set(box[0], box[1], box[2]);
+  const tOcc = rebuildOccupancy();
+  $('status').textContent = `${how}, mipmap built in ${tOcc.toFixed(0)} ms.`;
+  updateDerived();
+  if (!dbgUserMoved) resetDebugCam();
+  invalidate();
+  placeMarker();
+}
+
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+function showLoading(text) { $('loading').textContent = text; $('loading').hidden = false; }
+
+let genToken = 0;
+const volCache = new Map();
+async function fetchVolume(ds) {
+  if (volCache.has(ds.id)) return volCache.get(ds.id);
+  const res = await fetch(ds.url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const total = Number(res.headers.get('content-length')) || 0;
+  // Count compressed bytes for the progress text, then gunzip as the data streams in.
+  let got = 0;
+  const counted = res.body.pipeThrough(new TransformStream({ transform(chunk, ctl) {
+    got += chunk.byteLength;
+    if (total) showLoading(`Loading ${ds.name}… ${Math.round(100 * got / total)}%`);
+    ctl.enqueue(chunk);
+  } }));
+  const buf = await new Response(counted.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  const data = new Uint8Array(buf);
+  if (data.length !== ds.dims[0] * ds.dims[1] * ds.dims[2]) throw new Error('unexpected size');
+  const v = reorient(data, ds.dims, ds.spacing, ds.orient);
+  volCache.set(ds.id, v);
+  return v;
+}
+// Reorder axes so each scan stands upright (+y up in this viewer). Output axis i reads input axis perm[i].
+function reorient(src, d, sp, o) {
+  if (!o) return { data: src, dims: d, spacing: sp };
+  const od = o.perm.map((a) => d[a]), osp = o.perm.map((a) => sp[a]);
+  const stride = [1, d[0], d[0] * d[1]];
+  const out = new Uint8Array(src.length);
+  const s0 = stride[o.perm[0]], s1 = stride[o.perm[1]], s2 = stride[o.perm[2]];
+  let i = 0;
+  for (let z = 0; z < od[2]; z++) {
+    const iz = (o.flip[2] ? od[2] - 1 - z : z) * s2;
+    for (let y = 0; y < od[1]; y++) {
+      const iy = iz + (o.flip[1] ? od[1] - 1 - y : y) * s1;
+      for (let x = 0; x < od[0]; x++) out[i++] = src[iy + (o.flip[0] ? od[0] - 1 - x : x) * s0];
+    }
+  }
+  return { data: out, dims: od, spacing: osp };
+}
+async function regenerate() {
+  const ds = dsetById(state.dataset);
+  if (ds.file) return;
+  const token = ++genToken;
+  showLoading(`Loading ${ds.name}…`);
+  await nextFrame();
+  const t0 = performance.now();
+  let v;
+  try { v = await fetchVolume(ds); } catch (e) {
+    if (token === genToken) { $('loading').hidden = true; $('status').textContent = `Could not load ${ds.name} (${e.message}).`; }
+    return;
+  }
+  if (token !== genToken) return;
+  setVolume(v.data, v.dims, `${ds.label}, ${v.dims.join('×')}`, `${ds.name} loaded in ${(performance.now() - t0).toFixed(0)} ms`, v.spacing);
+}
+
+// ---------------------------------------------------------------------------
+// Loading a raw volume from disk
+// ---------------------------------------------------------------------------
+const BYTES = { uint8: 1, uint16: 2, int16: 2, float32: 4 };
+function rawMsg(text, bad) { $('rawMsg').textContent = text; $('rawMsg').style.color = bad ? 'var(--pink)' : ''; }
+function guessFromFile(file) {
+  const name = file.name;
+  const m = name.match(/(\d+)\s*x\s*(\d+)\s*x\s*(\d+)/i);
+  const t = name.match(/(uint8|uint16|int16|float32)/i);
+  if (t) $('rawType').value = t[1].toLowerCase();
+  if (m) { $('dimX').value = m[1]; $('dimY').value = m[2]; $('dimZ').value = m[3]; return true; }
+  for (const type of t ? [t[1].toLowerCase()] : ['uint8', 'uint16']) {
+    const n = Math.round(Math.cbrt(file.size / BYTES[type]));
+    if (n * n * n * BYTES[type] === file.size) {
+      $('rawType').value = type; $('dimX').value = $('dimY').value = $('dimZ').value = n;
+      return true;
+    }
+  }
+  return false;
+}
+
+async function loadRaw() {
+  const file = $('rawFile').files[0];
+  if (!file) return rawMsg('Choose a file first.', true);
+  const d = ['dimX', 'dimY', 'dimZ'].map((id) => parseInt($(id).value, 10));
+  const type = $('rawType').value, bpv = BYTES[type];
+  if (d.some((v) => !(v >= 2))) return rawMsg('Enter the width, height and depth in voxels.', true);
+  const need = d[0] * d[1] * d[2] * bpv;
+  if (file.size < need) return rawMsg(`This file has ${file.size.toLocaleString()} bytes, but ${d.join(' × ')} ${type} needs ${need.toLocaleString()}.`, true);
+  showLoading(`Reading ${file.name}…`);
+  await nextFrame();
+  let buf;
+  try { buf = await file.slice(0, need).arrayBuffer(); } catch (e) { $('loading').hidden = true; return rawMsg('The file could not be read.', true); }
+  const src = type === 'uint8' ? new Uint8Array(buf) : type === 'uint16' ? new Uint16Array(buf) : type === 'int16' ? new Int16Array(buf) : new Float32Array(buf);
+  // Window the values: minimum to the 99.9th percentile becomes 0 to 255.
+  let lo = 0, hi = 255;
+  if (type !== 'uint8') {
+    lo = Infinity; hi = -Infinity;
+    for (let i = 0; i < src.length; i++) { const v = src[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    const bins = 4096, h = new Uint32Array(bins), sc = (bins - 1) / Math.max(1e-12, hi - lo);
+    for (let i = 0; i < src.length; i++) { const b = Math.floor((src[i] - lo) * sc); if (b >= 0 && b < bins) h[b]++; }
+    let acc = 0;
+    for (let b = 0; b < bins; b++) { acc += h[b]; if (acc >= src.length * 0.999) { hi = lo + (b + 1) / sc; break; } }
+  }
+  const scale = 255 / Math.max(1e-12, hi - lo);
+  const f = Math.max(1, Math.ceil(Math.max(...d) / Math.min(512, MAX_3D)));
+  const od = d.map((v) => Math.ceil(v / f));
+  const out = new Uint8Array(od[0] * od[1] * od[2]);
+  if (f === 1) {
+    for (let i = 0; i < out.length; i++) out[i] = Math.max(0, Math.min(255, Math.round((src[i] - lo) * scale)));
+  } else {
+    for (let z = 0; z < od[2]; z++) for (let y = 0; y < od[1]; y++) for (let x = 0; x < od[0]; x++) {
+      let s = 0, n = 0;
+      for (let k = z * f; k < Math.min(d[2], z * f + f); k++) for (let j = y * f; j < Math.min(d[1], y * f + f); j++) for (let i = x * f; i < Math.min(d[0], x * f + f); i++) { s += src[i + d[0] * (j + d[1] * k)]; n++; }
+      out[x + od[0] * (y + od[1] * z)] = Math.max(0, Math.min(255, Math.round((s / n - lo) * scale)));
+    }
+  }
+  genToken++;
+  state.dataset = 'file';
+  state.palette = 'grey';
+  buildTF();
+  updateDatasetUI();
+  applyPreset(0);
+  const label = file.name.replace(/\.[^.]+$/, '');
+  setVolume(out, od, `${label}, ${od.join('×')}`, `Loaded ${file.name}${f > 1 ? `, downsampled ${f}× to fit the GPU` : ''}`);
+  rawMsg(`Loaded ${d.join(' × ')} ${type}${f > 1 ? `, shown at ${od.join(' × ')}` : ''}.`);
+}
+
+// ---------------------------------------------------------------------------
+// Derived parameters
+// ---------------------------------------------------------------------------
+const fineStepW = () => state.fineVox / maxDim;
+const coarseStepW = () => state.coarseFactor * state.block / maxDim;
+
+function updateDerived() {
+  if (!vol) return;
+  const u = matFine.uniforms;
+  u.uCoarseStep.value = coarseStepW();
+  u.uTraversal.value = state.traversal;
+  u.uStep.value = fineStepW();
+  u.uStepVoxels.value = state.fineVox;
+  u.uOpacity.value = state.opacity;
+  u.uShade.value = state.shade;
+  u.uERT.value = state.ert;
+  u.uJitter.value = state.jitter;
+  const diag = len3(box);
+  u.uMaxSamples.value = Math.ceil(diag / fineStepW());
+  u.uMaxCoarse.value = state.traversal === 0 ? Math.ceil(diag / coarseStepW()) : occC[0] + occC[1] + occC[2];
+  common.uThreshold.value = state.threshold;
+  updateModeUI();
+}
+
+// ---------------------------------------------------------------------------
+// Outline of occupied blocks
+// ---------------------------------------------------------------------------
+const BOX_EDGES = [[0,0,0,1,0,0],[0,1,0,1,1,0],[0,0,1,1,0,1],[0,1,1,1,1,1],[0,0,0,0,1,0],[1,0,0,1,1,0],[0,0,1,0,1,1],[1,0,1,1,1,1],[0,0,0,0,0,1],[1,0,0,1,0,1],[0,1,0,0,1,1],[1,1,0,1,1,1]];
+function rebuildWire() {
+  if (!state.wire || !occ) { wire.visible = false; return; }
+  const thr = state.threshold * 255;
+  const B = state.block;
+  const X = (i) => (Math.min(1, i * B / dims[0]) - 0.5) * box[0];
+  const Y = (i) => (Math.min(1, i * B / dims[1]) - 0.5) * box[1];
+  const Z = (i) => (Math.min(1, i * B / dims[2]) - 0.5) * box[2];
+  const pos = [];
+  const E = BOX_EDGES;
+  outer:
+  for (let z = 0; z < occC[2]; z++) for (let y = 0; y < occC[1]; y++) for (let x = 0; x < occC[0]; x++) {
+    if (occ[x + occC[0] * (y + occC[1] * z)] <= thr) continue;
+    for (const e of E) pos.push(X(x + e[0]), Y(y + e[1]), Z(z + e[2]), X(x + e[3]), Y(y + e[4]), Z(z + e[5]));
+    if (pos.length > 3600000) break outer;
+  }
+  wire.geometry.dispose();
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  wire.geometry = g;
+  wire.visible = true;
+}
+
+// ---------------------------------------------------------------------------
+// Camera: a small orbit controller
+// ---------------------------------------------------------------------------
+let vTheta = 0, vPhi = 0;
+const pointers = new Map();
+let pinch = 0, downAt = null, dragged = false;
+const clampPhi = (S) => { S.phi = Math.min(Math.PI - 0.05, Math.max(0.05, S.phi)); };
+// Which camera the pointer drives: the debug camera in the debug view, unless asked to move the main one.
+const ctl = () => (state.debugCam && !state.moveMain ? dsph : sph);
+const zoomRange = (S) => (S === sph ? [0.4, 5] : [0.3, 30]);
+const cameraMoved = (S) => { if (S === sph) invalidate(); else dirty = true; };
+const userMoved = (S) => { if (S === dsph) dbgUserMoved = true; cameraMoved(S); };
+const pinchDist = () => { const p = [...pointers.values()]; return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); };
+
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  vTheta = vPhi = 0;
+  if (pointers.size === 1) { downAt = { x: e.clientX, y: e.clientY }; dragged = false; }
+  if (pointers.size === 2) { pinch = pinchDist(); dragged = true; }
+});
+canvas.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  if (pointers.size === 1) {
+    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) dragged = true;
+    if (!dragged) return;
+    vTheta = -dx * 0.006; vPhi = -dy * 0.006;
+    const S = ctl();
+    S.theta += vTheta; S.phi += vPhi; clampPhi(S);
+    userMoved(S);
+  } else if (pointers.size === 2) {
+    const d = pinchDist();
+    const S = ctl(), [lo, hi] = zoomRange(S);
+    if (pinch > 0 && d > 0) { S.radius = Math.min(hi, Math.max(lo, S.radius * pinch / d)); userMoved(S); }
+    pinch = d;
+  }
+});
+function endPointer(e) {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) {
+    if (!dragged && downAt && e.type === 'pointerup' && e.button === 0) {
+      if (state.debugCam) pickImage(e.clientX, e.clientY); else inspectAt(e.clientX, e.clientY);
+    }
+    downAt = null;
+  }
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const S = ctl(), [lo, hi] = zoomRange(S);
+  S.radius = Math.min(hi, Math.max(lo, S.radius * Math.exp(e.deltaY * 0.0012)));
+  userMoved(S);
+}, { passive: false });
+// In the debug view, the main camera's image is clickable: it picks the inspected ray.
+canvas.addEventListener('pointermove', (e) => {
+  if (pointers.size || !state.debugCam || e.pointerType !== 'mouse') return;
+  canvas.style.cursor = imageHit(e.clientX, e.clientY) ? 'pointer' : '';
+});
+
+function updateCamera(dt) {
+  const moved = new Set();
+  if (pointers.size === 0 && (Math.abs(vTheta) > 1e-5 || Math.abs(vPhi) > 1e-5)) {
+    const S = ctl();
+    S.theta += vTheta; S.phi += vPhi; clampPhi(S);
+    vTheta *= 0.9; vPhi *= 0.9;
+    moved.add(S);
+  }
+  camera.position.setFromSpherical(sph).add(target);
+  camera.lookAt(target);
+  dbgCam.position.setFromSpherical(dsph).add(dTarget);
+  dbgCam.lookAt(dTarget);
+  for (const S of moved) cameraMoved(S);
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+const vp = new THREE.Matrix4();
+const drawSize = new THREE.Vector2();
+
+function setCamera(w, h, cam = camera) {
+  cam.updateMatrixWorld();
+  vp.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+  common.uInvViewProj.value.copy(vp).invert();
+  common.uCamPos.value.copy(cam.position);
+  common.uResolution.value.set(w, h);
+}
+function pass(material, rt) {
+  quad.material = material;
+  renderer.setRenderTarget(rt);
+  renderer.render(fsScene, fsCam);
+}
+
+function splitModes() {
+  if (state.debugCam) return null;
+  const m = modeById(state.mode);
+  return state.split && m.split ? m.split : null;
+}
+
+function renderFrame(full) {
+  if (state.debugCam) {
+    if (full) renderDebugImages(mainDirty);
+    syncDebug();
+    compositeDebug();
+    return;
+  }
+  const w = rtColor.width, h = rtColor.height;
+  setCamera(w, h);
+  const sm = splitModes();
+  const right = sm ? sm[1] : state.mode;
+  const u = matFine.uniforms;
+  u.uMode.value = right;
+  u.uModeL.value = sm ? sm[0] : right;
+  u.uSplitX.value = sm ? state.splitX * w : 0;
+  pass(matFine, rtColor);
+  pass(matBlit, null);
+  renderer.render(scene3d, camera);
+}
+
+// The debug view is split in two: without skipping first (left, or top when the view is tall), with skipping second.
+// Rectangles are in CSS pixels; y counts from the bottom as WebGL does, top from the top for the HTML overlays.
+let halves = [];
+const BAR_H = 51;
+function layoutHalves(W, H) {
+  const stacked = W / H < 1;
+  if (stacked) {
+    // Stacked, the transport bar gets its own strip at the bottom instead of covering a half.
+    const hh = Math.floor((H - BAR_H) / 2);
+    halves = [{ skip: false, x: 0, y: H - hh, top: 0, w: W, h: hh }, { skip: true, x: 0, y: H - 2 * hh, top: hh, w: W, h: hh }];
+  } else {
+    const hw = Math.floor(W / 2);
+    halves = [{ skip: false, x: 0, y: 0, top: 0, w: hw, h: H }, { skip: true, x: W - hw, y: 0, top: 0, w: hw, h: H }];
+  }
+  halves.forEach((h, i) => {
+    const el = $(i ? 'halfS' : 'halfN');
+    Object.assign(el.style, { left: `${h.x}px`, top: `${h.top}px`, width: `${h.w}px`, height: `${h.h}px` });
+  });
+  const line = $('splitLine').style;
+  if (stacked) Object.assign(line, { left: '0', right: '0', top: `${halves[1].top - 1}px`, bottom: '', width: '', height: '2px' });
+  else Object.assign(line, { left: `${halves[1].x - 1}px`, top: '0', bottom: '0', right: '', width: '2px', height: '' });
+  view.classList.toggle('stacked', stacked);
+  view.classList.toggle('compact', halves[0].h < 420 || halves[0].w < 400);
+}
+
+function resize() {
+  const w = Math.max(2, view.clientWidth), h = Math.max(2, view.clientHeight);
+  renderer.setSize(w, h, false);
+  renderer.getDrawingBufferSize(drawSize);
+  matBlit.uniforms.uScreen.value.copy(drawSize);
+  layoutHalves(w, h);
+  // In the debug view the volume is drawn at the size of one half; both halves show the same picture.
+  const pr = renderer.getPixelRatio();
+  const tw = state.debugCam ? halves[0].w : w, th = state.debugCam ? halves[0].h : h;
+  const iw = Math.max(1, Math.round(tw * pr * state.scale));
+  const ih = Math.max(1, Math.round(th * pr * state.scale));
+  rtColor.setSize(iw, ih);
+  rtColorCoarse.setSize(iw, ih);
+  camera.aspect = state.debugCam ? MAIN_ASPECT : w / h;
+  camera.updateProjectionMatrix();
+  dbgCam.aspect = halves[0].w / halves[0].h;
+  dbgCam.updateProjectionMatrix();
+  const mw = 480, mh = Math.max(120, Math.min(720, Math.round(mw / camera.aspect)));
+  rtMain.setSize(mw, mh);
+  rtMainCoarse.setSize(mw, mh);
+  if (!dbgUserMoved) resetDebugCam();
+  placeDivider();
+  invalidate();
+}
+
+// ---------------------------------------------------------------------------
+// A CPU copy of both passes, for the rays the debug view draws
+// ---------------------------------------------------------------------------
+let inspect = { fx: 0.47, fy: 0.42 };
+
+function sampleVol(p) {
+  const [nx, ny, nz] = dims;
+  const fx = p[0] * nx - 0.5, fy = p[1] * ny - 0.5, fz = p[2] * nz - 0.5;
+  const x0 = Math.floor(fx), y0 = Math.floor(fy), z0 = Math.floor(fz);
+  const tx = fx - x0, ty = fy - y0, tz = fz - z0;
+  const cl = (v, n) => (v < 0 ? 0 : v > n - 1 ? n - 1 : v);
+  const X0 = cl(x0, nx), X1 = cl(x0 + 1, nx), Y0 = cl(y0, ny), Y1 = cl(y0 + 1, ny), Z0 = cl(z0, nz), Z1 = cl(z0 + 1, nz);
+  const at = (a, b, c) => vol[a + nx * (b + ny * c)];
+  const c00 = at(X0, Y0, Z0) * (1 - tx) + at(X1, Y0, Z0) * tx;
+  const c10 = at(X0, Y1, Z0) * (1 - tx) + at(X1, Y1, Z0) * tx;
+  const c01 = at(X0, Y0, Z1) * (1 - tx) + at(X1, Y0, Z1) * tx;
+  const c11 = at(X0, Y1, Z1) * (1 - tx) + at(X1, Y1, Z1) * tx;
+  return ((c00 * (1 - ty) + c10 * ty) * (1 - tz) + (c01 * (1 - ty) + c11 * ty) * tz) / 255;
+}
+const cellScale = () => dims.map((v) => v / state.block);
+const occCell = (c) => occ[c[0] + occC[0] * (c[1] + occC[1] * c[2])] / 255;
+
+function cpuRay(fx, fy) {
+  const p = new THREE.Vector3(fx * 2 - 1, -(fy * 2 - 1), 1).unproject(camera);
+  const w = p.sub(camera.position).normalize();
+  const rdW = [w.x || 1e-7, w.y || 1e-7, w.z || 1e-7];
+  const cam = camera.position;
+  const ro = [cam.x / box[0] + 0.5, cam.y / box[1] + 0.5, cam.z / box[2] + 0.5];
+  const rd = [rdW[0] / box[0], rdW[1] / box[1], rdW[2] / box[2]];
+  let tn = 0, tf = Infinity;
+  for (let a = 0; a < 3; a++) {
+    const t0 = (0 - ro[a]) / rd[a], t1 = (1 - ro[a]) / rd[a];
+    tn = Math.max(tn, Math.min(t0, t1));
+    tf = Math.min(tf, Math.max(t0, t1));
+  }
+  return { ro, rd, tn, tf, hit: tf > tn };
+}
+
+function cpuCoarse(ro, rd, tn, tf) {
+  const thr = state.threshold, cs = cellScale();
+  const segs = [], ticks = [];
+  let inside = false, coarse = 0;
+  // Each ray keeps a list of its entry and exit points, however many it finds.
+  // oi and ci are the coarse steps at which each point was found, for the animation.
+  const open = (t) => { segs.push({ a: t, b: tf, oi: ticks.length - 1, ci: ticks.length }); inside = true; };
+  const close = (t) => { const g = segs[segs.length - 1]; g.b = t; g.ci = ticks.length - 1; inside = false; };
+  const P = (t) => [ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t];
+  const cellOf = (p) => p.map((v, a) => Math.min(occC[a] - 1, Math.max(0, Math.floor(v * cs[a]))));
+  if (state.traversal === 0) {
+    const step = coarseStepW();
+    let t = tn;
+    for (let i = 0; i < 4096 && t <= tf; i++, t += step) {
+      const c = cellOf(P(t));
+      const o = occCell(c) > thr;
+      coarse++;
+      ticks.push({ t, o, c });
+      if (o && !inside) open(Math.max(tn, t - step));
+      else if (!o && inside) close(t);
+    }
+  } else {
+    const q0 = P(tn).map((v, a) => v * cs[a]);
+    const dq = rd.map((v, a) => v * cs[a]);
+    const cell = q0.map((v, a) => Math.min(occC[a] - 1, Math.max(0, Math.floor(v))));
+    const stp = dq.map((v) => Math.sign(v));
+    const tDelta = dq.map((v) => Math.abs(1 / v));
+    const tMax = dq.map((v, a) => (stp[a] === 0 ? 1e30 : tn + (cell[a] + Math.max(stp[a], 0) - q0[a]) / v));
+    let tCur = tn;
+    for (let i = 0; i < 2048; i++) {
+      const o = occCell(cell) > thr;
+      coarse++;
+      ticks.push({ t: tCur, o, c: cell.slice() });
+      if (o && !inside) open(tCur);
+      else if (!o && inside) close(tCur);
+      if (Math.min(tMax[0], tMax[1], tMax[2]) >= tf) break;
+      const ax = tMax[0] <= tMax[1] && tMax[0] <= tMax[2] ? 0 : tMax[1] <= tMax[2] ? 1 : 2;
+      cell[ax] += stp[ax]; tCur = tMax[ax]; tMax[ax] += tDelta[ax];
+      if (cell[ax] < 0 || cell[ax] >= occC[ax]) break;
+    }
+  }
+  if (inside) { segs[segs.length - 1].b = tf; segs[segs.length - 1].ci = ticks.length; }
+  return { segs, ticks, coarse };
+}
+
+function inspectAt(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  inspect = { fx: (clientX - r.left) / r.width, fy: (clientY - r.top) / r.height };
+  placeMarker();
+}
+function placeMarker() {
+  const m = $('marker');
+  if (!inspect || !vol || state.debugCam) { m.hidden = true; return; }
+  m.style.left = `${inspect.fx * 100}%`;
+  m.style.top = `${inspect.fy * 100}%`;
+  m.hidden = false;
+}
+
+// ---------------------------------------------------------------------------
+// Debug camera: a second camera that watches the main camera trace its rays.
+// Everything drawn is computed on the CPU with the same logic as the shaders,
+// and each line and dot carries the time it appears, so playback only moves
+// one uniform.
+// ---------------------------------------------------------------------------
+const dbgCam = new THREE.PerspectiveCamera(40, 1, 0.01, 100);
+const dTarget = new THREE.Vector3();
+const dsph = new THREE.Spherical(3, 1, 0);
+let dbgUserMoved = false;
+const clampN = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+// Frame the main camera and the volume box in one half, leaving room for the readout at the top and the
+// caption and controls at the bottom. Tall halves look from behind and above the main camera, so its rays
+// climb the screen; wide halves look from the side, so they cross it.
+function resetDebugCam() {
+  camera.position.setFromSpherical(sph).add(target);
+  camera.lookAt(target);
+  camera.updateMatrixWorld();
+  const s = new THREE.Spherical().setFromVector3(camera.position.clone().sub(target));
+  const h = halves[0] || { w: 800, h: 600 };
+  const tall = h.w / h.h < 1.15;
+  dsph.phi = tall ? clampN(s.phi - 0.8, 0.42, 0.95) : clampN(s.phi - 0.5, 0.55, 1.15);
+  dsph.theta = s.theta + (tall ? -0.42 : -0.95);
+  dTarget.copy(camera.position).multiplyScalar(0.45);
+  // The main camera's eye and the back of its body, and the corners of the volume box.
+  const back = new THREE.Vector3();
+  camera.getWorldDirection(back);
+  const pts = [camera.position.clone(), camera.position.clone().addScaledVector(back, -0.1)];
+  for (let i = 0; i < 8; i++) pts.push(new THREE.Vector3(((i & 1) - 0.5) * box[0], (((i >> 1) & 1) - 0.5) * box[1], (((i >> 2) & 1) - 0.5) * box[2]));
+  const compact = h.h < 420 || h.w < 400;
+  const topPx = compact ? 40 : 150, botPx = compact ? 10 : 160, sidePx = 18;
+  const X0 = -1 + (2 * sidePx) / h.w, X1 = -X0, Y0 = -1 + (2 * botPx) / h.h, Y1 = 1 - (2 * topPx) / h.h;
+  const v = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3();
+  const place = () => { dbgCam.position.setFromSpherical(dsph).add(dTarget); dbgCam.lookAt(dTarget); dbgCam.updateMatrixWorld(); };
+  const extents = () => {
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (const p of pts) {
+      v.copy(p).applyMatrix4(dbgCam.matrixWorldInverse);
+      if (v.z > -0.05) return null;   // behind the debug camera
+      v.applyMatrix4(dbgCam.projectionMatrix);
+      x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y);
+    }
+    return { x0, x1, y0, y1 };
+  };
+  // Pull back until everything fits, then slide sideways to centre it in the free area. Repeat to settle.
+  for (let it = 0; it < 5; it++) {
+    let lo = 0.3, hi = 30;
+    for (let k = 0; k < 26; k++) {
+      dsph.radius = (lo + hi) / 2;
+      place();
+      const e = extents();
+      if (e && e.x1 - e.x0 <= X1 - X0 && e.y1 - e.y0 <= Y1 - Y0) hi = dsph.radius; else lo = dsph.radius;
+    }
+    dsph.radius = hi;
+    place();
+    const e = extents();
+    if (!e) break;
+    const hh = Math.tan(THREE.MathUtils.degToRad(dbgCam.fov) / 2) * dsph.radius, hw = hh * dbgCam.aspect;
+    right.setFromMatrixColumn(dbgCam.matrixWorld, 0);
+    up.setFromMatrixColumn(dbgCam.matrixWorld, 1);
+    dTarget.addScaledVector(right, ((e.x0 + e.x1) / 2 - (X0 + X1) / 2) * hw).addScaledVector(up, ((e.y0 + e.y1) / 2 - (Y0 + Y1) / 2) * hh);
+  }
+  place();
+  vTheta = vPhi = 0;
+  dbgUserMoved = false;
+}
+
+// Screen-space thick lines: every segment is a quad pushed sideways in the vertex shader.
+const LINE_VS = `
+attribute vec3 aOther;
+attribute float aSide;
+attribute vec4 aColor;
+attribute float aWidth;
+attribute vec3 aT;      // time shown, time dimmed, alpha once dimmed
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uPx;
+varying vec4 vColor;
+void main() {
+  vec4 c0 = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 c1 = projectionMatrix * modelViewMatrix * vec4(aOther, 1.0);
+  bool dim = uTime >= aT.y;
+  if (uTime < aT.x || (dim && aT.z <= 0.0) || c0.w < 0.02 || c1.w < 0.02) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+  vColor = aColor;
+  if (dim) vColor.a *= aT.z;
+  vec2 s0 = c0.xy / c0.w * uRes, s1 = c1.xy / c1.w * uRes;
+  vec2 d = s1 - s0;
+  float L = length(d);
+  d = L > 1e-5 ? d / L : vec2(1.0, 0.0);
+  c0.xy += vec2(-d.y, d.x) * aSide * aWidth * uPx / uRes * c0.w;
+  gl_Position = c0;
+}`;
+const PT_VS = `
+attribute vec4 aColor;
+attribute float aSize;
+attribute vec3 aT;
+uniform float uTime;
+uniform float uPx;
+varying vec4 vColor;
+void main() {
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  bool dim = uTime >= aT.y;
+  if (uTime < aT.x || (dim && aT.z <= 0.0) || gl_Position.w < 0.02) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); gl_PointSize = 1.0; return; }
+  vColor = aColor;
+  if (dim) vColor.a *= aT.z;
+  gl_PointSize = aSize * uPx;
+}`;
+const PT_FS = `
+varying vec4 vColor;
+void main() {
+  vec2 q = gl_PointCoord * 2.0 - 1.0;
+  float r = dot(q, q);
+  if (r > 1.0) discard;
+  vec3 c = mix(vColor.rgb, vColor.rgb * 0.15, smoothstep(0.4, 0.62, r));
+  gl_FragColor = vec4(c, vColor.a * (1.0 - smoothstep(0.8, 1.0, r)));
+}`;
+const dbgU = { uTime: { value: 0 }, uPx: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) } };
+const overlayMat = { transparent: true, depthTest: false, depthWrite: false };
+const matLines = new THREE.ShaderMaterial({ ...overlayMat, side: THREE.DoubleSide, uniforms: dbgU, vertexShader: LINE_VS,
+  fragmentShader: 'varying vec4 vColor;\nvoid main() { gl_FragColor = vColor; }' });
+const matPoints = new THREE.ShaderMaterial({ ...overlayMat, uniforms: dbgU, vertexShader: PT_VS, fragmentShader: PT_FS });
+const matImage = new THREE.ShaderMaterial({ ...overlayMat, side: THREE.DoubleSide, uniforms: { uTex: { value: rtMain.texture }, uTexB: { value: rtMainCoarse.texture }, uMix: { value: 0 } },
+  vertexShader: 'varying vec2 vUv;\nvoid main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: 'uniform sampler2D uTex;\nuniform sampler2D uTexB;\nuniform float uMix;\nvarying vec2 vUv;\n' +
+    'void main() { gl_FragColor = vec4(mix(texture2D(uTex, vUv).rgb, texture2D(uTexB, vUv).rgb, uMix), 0.96); }' });
+
+// One set of lines and dots per half; the main camera's image plane is shared.
+const dbgScene = new THREE.Scene();
+const imgMesh = new THREE.Mesh(new THREE.BufferGeometry(), matImage);
+const sets = {
+  naive: { lines: new THREE.Mesh(new THREE.BufferGeometry(), matLines), pts: new THREE.Points(new THREE.BufferGeometry(), matPoints) },
+  skip: { lines: new THREE.Mesh(new THREE.BufferGeometry(), matLines), pts: new THREE.Points(new THREE.BufferGeometry(), matPoints) },
+};
+imgMesh.frustumCulled = false;
+dbgScene.add(imgMesh);
+for (const st of Object.values(sets)) {
+  st.lines.frustumCulled = st.pts.frustumCulled = false;
+  st.lines.renderOrder = 1; st.pts.renderOrder = 2;
+  dbgScene.add(st.lines, st.pts);
+}
+
+const DC = {
+  approach: [0.62, 0.66, 0.73, 0.3], base: [0.62, 0.66, 0.73, 0.6], miss: [0.62, 0.66, 0.73, 0.14],
+  sweep: [0.36, 0.62, 1.0, 1], empty: [0.55, 0.6, 0.68, 1], occ: [0.27, 0.83, 0.61, 1], mark: [0.78, 1.0, 0.9, 1],
+  block: [0.27, 0.83, 0.61, 0.62], blockEmpty: [0.62, 0.66, 0.73, 0.55], seg: [0.27, 0.83, 0.61, 0.9],
+  trace: [1, 0.82, 0.3, 1], head: [1, 1, 1, 1], term: [1, 0.36, 0.6, 1], clear: [0.8, 0.84, 0.9, 0.75],
+  frame: [0.83, 0.86, 0.9, 0.85],
+};
+const dbg = { time: 0, playing: !reduceMotion, key: '', T: null, total: 1, dt: 1, maxC: 1, maxF: 1, maxN: 1, cntC: [], cntF: [], cntN: [], started: false, text: {} };
+
+// Transfer function on the CPU, read from the same table the shader uses.
+function cpuTF(d) {
+  const thr = state.threshold;
+  if (d <= thr) return null;
+  const x = d * 255, i0 = Math.min(255, Math.floor(x)), i1 = Math.min(255, i0 + 1), f = x - i0;
+  const g = (k) => (tfData[i0 * 4 + k] * (1 - f) + tfData[i1 * 4 + k] * f) / 255;
+  const s = clamp01((d - thr) / 0.03);
+  return { rgb: [g(0), g(1), g(2)], ext: g(3) * 3 * s * s * (3 - 2 * s) * state.opacity };
+}
+
+// The fine pass for one ray: samples on the shared grid inside the segments, with early termination.
+function cpuFine(ro, rd, tn, tf, segs) {
+  const step = fineStepW(), samples = [];
+  let k = 0, acc = 0, term = -1;
+  outer:
+  for (let si = 0; si < segs.length; si++) {
+    const b = Math.min(segs[si].b, tf);
+    k = Math.max(k, Math.ceil((segs[si].a - tn) / step));
+    for (; tn + k * step <= b; k++) {
+      const t = tn + k * step;
+      const tfv = cpuTF(sampleVol([ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t]));
+      samples.push({ t, seg: si, c: tfv ? tfv.rgb : null });
+      if (tfv && tfv.ext > 0) {
+        acc += (1 - acc) * (1 - Math.exp(-tfv.ext * state.fineVox));
+        if (state.ert && acc > 0.99) { term = samples.length - 1; break outer; }
+      }
+    }
+  }
+  return { samples, term };
+}
+
+// Which of the main camera's pixels to fire rays through. The inspected ray is always one of them.
+function dbgPixels() {
+  const ins = inspect || { fx: 0.5, fy: 0.5 };
+  if (state.dbgRays === 'one') return [[ins.fx, ins.fy, true]];
+  const out = [];
+  if (state.dbgRays === 'grid') {
+    const ny = 7, nx = Math.max(4, Math.round(ny * camera.aspect));
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) out.push([(i + 0.5) / nx, (j + 0.5) / ny, false]);
+    out.push([ins.fx, ins.fy, true]);
+    return out;
+  }
+  const n = 25;
+  let best = 0;
+  for (let i = 0; i < n; i++) {
+    out.push([(i + 0.5) / n, ins.fy, false]);
+    if (Math.abs(out[i][0] - ins.fx) < Math.abs(out[best][0] - ins.fx)) best = i;
+  }
+  out[best] = [ins.fx, ins.fy, true];
+  return out;
+}
+
+function dbgKey() {
+  return [camera.matrixWorld.elements.map((v) => v.toFixed(4)).join(','), camera.aspect.toFixed(3), state.threshold, state.opacity,
+    state.palette, state.block, state.traversal, state.coarseFactor, state.fineVox, state.ert, state.dbgRays,
+    inspect.fx.toFixed(4), inspect.fy.toFixed(4), volVersion].join('|');
+}
+
+// Collects screen-space lines and dots, each with the time it appears and when it dims, then uploads them.
+function geomBuilder() {
+  const NEVER = 1e9;
+  const L = { P: [], O: [], S: [], C: [], W: [], T: [] };
+  const Q = { P: [], C: [], Z: [], T: [] };
+  const line = (p, q, col, w, show, dimAt = NEVER, dimA = 1) => {
+    const v = (x, o, side) => {
+      L.P.push(x[0], x[1], x[2]); L.O.push(o[0], o[1], o[2]); L.S.push(side);
+      L.C.push(col[0], col[1], col[2], col[3]); L.W.push(w); L.T.push(show, dimAt, dimA);
+    };
+    v(p, q, 1); v(p, q, -1); v(q, p, -1); v(q, p, 1);
+  };
+  const dot = (p, col, size, show, dimAt = NEVER, dimA = 1) => {
+    Q.P.push(p[0], p[1], p[2]); Q.C.push(col[0], col[1], col[2], col.length > 3 ? col[3] : 1); Q.Z.push(size); Q.T.push(show, dimAt, dimA);
+  };
+  const upload = (st) => {
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.Float32BufferAttribute(L.P, 3));
+    lg.setAttribute('aOther', new THREE.Float32BufferAttribute(L.O, 3));
+    lg.setAttribute('aSide', new THREE.Float32BufferAttribute(L.S, 1));
+    lg.setAttribute('aColor', new THREE.Float32BufferAttribute(L.C, 4));
+    lg.setAttribute('aWidth', new THREE.Float32BufferAttribute(L.W, 1));
+    lg.setAttribute('aT', new THREE.Float32BufferAttribute(L.T, 3));
+    const nq = L.S.length / 4, idx = new Uint32Array(nq * 6);
+    for (let q = 0; q < nq; q++) {
+      const b = q * 4, o = q * 6;
+      idx[o] = b; idx[o + 1] = b + 1; idx[o + 2] = b + 3; idx[o + 3] = b; idx[o + 4] = b + 3; idx[o + 5] = b + 2;
+    }
+    lg.setIndex(new THREE.BufferAttribute(idx, 1));
+    st.lines.geometry.dispose();
+    st.lines.geometry = lg;
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(Q.P, 3));
+    pg.setAttribute('aColor', new THREE.Float32BufferAttribute(Q.C, 4));
+    pg.setAttribute('aSize', new THREE.Float32BufferAttribute(Q.Z, 1));
+    pg.setAttribute('aT', new THREE.Float32BufferAttribute(Q.T, 3));
+    st.pts.geometry.dispose();
+    st.pts.geometry = pg;
+  };
+  return { line, dot, upload };
+}
+
+function buildDebug() {
+  camera.updateMatrixWorld();
+  const eye = camera.position.clone();
+  const rays = dbgPixels().map(([fx, fy, hi]) => {
+    const r = cpuRay(fx, fy);
+    r.hi = hi;
+    r.W = (t) => [(r.ro[0] + r.rd[0] * t - 0.5) * box[0], (r.ro[1] + r.rd[1] * t - 0.5) * box[1], (r.ro[2] + r.rd[2] * t - 0.5) * box[2]];
+    if (r.hit) {
+      r.res = cpuCoarse(r.ro, r.rd, r.tn, r.tf);
+      r.fine = cpuFine(r.ro, r.rd, r.tn, r.tf, r.res.segs);
+      r.naive = cpuFine(r.ro, r.rd, r.tn, r.tf, [{ a: r.tn, b: r.tf }]);
+    }
+    return r;
+  }).sort((a, b) => a.hi - b.hi);   // the inspected ray last, so it draws on top
+  const hits = rays.filter((r) => r.hit);
+
+  // One shared clock. Every ray takes one sample per tick, coarse or fine, in lockstep like the threads
+  // of a GPU warp, and a pass lasts as long as its slowest ray. Both methods start together; the two-pass
+  // renderer runs its coarse pass first, then its fine pass.
+  const maxC = Math.max(1, ...hits.map((r) => r.res.ticks.length));
+  const maxF = Math.max(1, ...hits.map((r) => r.fine.samples.length));
+  const maxN = Math.max(1, ...hits.map((r) => r.naive.samples.length));
+  const dt = clampN(14 / Math.max(maxC + maxF, maxN), 0.012, 0.12);
+  const T = { fire: 0.9, c0: 1.0 };
+  T.c1 = T.f0 = T.c0 + maxC * dt;
+  T.f1 = T.f0 + maxF * dt;
+  T.n0 = T.c0;
+  T.n1 = T.n0 + maxN * dt;
+  T.end = Math.max(T.f1, T.n1) + 3;
+
+  // The main camera: a body, its frustum, and its image on the image plane. Drawn in both halves.
+  const fwd = new THREE.Vector3();
+  camera.getWorldDirection(fwd);
+  const D = 0.42;
+  const corner = (x, y) => {
+    const d = new THREE.Vector3(x, y, 1).unproject(camera).sub(eye).normalize();
+    return eye.clone().addScaledVector(d, D / d.dot(fwd));
+  };
+  const k00 = corner(-1, -1), k10 = corner(1, -1), k11 = corner(1, 1), k01 = corner(-1, 1);
+  const A = (v) => v.toArray();
+  const ig = new THREE.BufferGeometry();
+  ig.setAttribute('position', new THREE.Float32BufferAttribute([...A(k00), ...A(k10), ...A(k11), ...A(k01)], 3));
+  ig.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
+  ig.setIndex([0, 1, 2, 0, 2, 3]);
+  imgMesh.geometry.dispose();
+  imgMesh.geometry = ig;
+  const gizmo = (line) => {
+    for (const k of [k00, k10, k11, k01]) line(A(eye), A(k), DC.frame, 1.3, -1);
+    [[k00, k10], [k10, k11], [k11, k01], [k01, k00]].forEach(([a, b]) => line(A(a), A(b), DC.frame, 1.8, -1));
+    const upv = new THREE.Vector3().subVectors(k01, k00);
+    const tabL = k01.clone().lerp(k11, 0.4), tabR = k01.clone().lerp(k11, 0.6), tabT = k01.clone().lerp(k11, 0.5).addScaledVector(upv, 0.16);
+    line(A(tabL), A(tabT), DC.frame, 1.5, -1); line(A(tabT), A(tabR), DC.frame, 1.5, -1);
+    const right = new THREE.Vector3().subVectors(k10, k00).normalize(), up = upv.clone().normalize();
+    const bodyPt = (x, y, z) => A(eye.clone().addScaledVector(right, x ? 0.035 : -0.035).addScaledVector(up, y ? 0.026 : -0.026).addScaledVector(fwd, z ? -0.09 : -0.012));
+    for (const e of BOX_EDGES) line(bodyPt(e[0], e[1], e[2]), bodyPt(e[3], e[4], e[5]), DC.frame, 1.5, -1);
+  };
+
+  buildSet(true, rays, hits, T, dt, gizmo, eye);
+  buildSet(false, rays, hits, T, dt, gizmo, eye);
+
+  Object.assign(dbg, {
+    T, total: T.end, dt, maxC, maxF, maxN, text: {},
+    cntC: hits.map((r) => r.res.ticks.length), cntF: hits.map((r) => r.fine.samples.length), cntN: hits.map((r) => r.naive.samples.length),
+  });
+  if (!dbg.started) { dbg.started = true; if (!dbg.playing) dbg.time = T.end - 0.5; }
+  dbg.time = Math.min(dbg.time, T.end);
+
+  const sum = (f) => hits.reduce((acc, r) => acc + f(r), 0);
+  const fine = sum((r) => r.fine.samples.length), naive = sum((r) => r.naive.samples.length);
+  const coarse = sum((r) => r.res.ticks.length);
+  dbg.ratio = fine ? naive / fine : 0;
+  dbg.ratioTot = fine + coarse ? naive / (fine + coarse) : 0;
+}
+
+// The lines and dots for one half. With skipping: coarse pass, segments, then the fine pass inside them.
+// Without: the fine pass over the whole box, starting at the same moment.
+function buildSet(skip, rays, hits, T, dt, gizmo, eye) {
+  const { line, dot, upload } = geomBuilder();
+  gizmo(line);
+  const wk = (r) => (r.hi ? 1.7 : 1);
+  const run = (r) => (skip ? r.fine : r.naive);
+  const runSegs = (r) => (skip ? r.res.segs : [{ a: r.tn, b: r.tf }]);
+  const f0 = skip ? T.f0 : T.n0;
+  const tc = (i) => T.c0 + i * dt, tfn = (m) => f0 + m * dt;
+
+  const B = state.block;
+  const bw = (c, a) => (Math.min(1, (c * B) / dims[a]) - 0.5) * box[a];
+  const blockLines = (c, col, w, show, dimAt, dimA) => {
+    for (const e of BOX_EDGES) line([bw(c[0] + e[0], 0), bw(c[1] + e[1], 1), bw(c[2] + e[2], 2)], [bw(c[0] + e[3], 0), bw(c[1] + e[4], 1), bw(c[2] + e[5], 2)], col, w, show, dimAt, dimA);
+  };
+  if (skip) {
+    // When each segment's start and exit were found.
+    for (const r of hits) r.st = r.res.segs.map((g) => ({ open: tc(g.oi), close: tc(g.ci) }));
+    // Mip blocks found occupied, lit when the first ray reaches them. The inspected ray also
+    // outlines the empty blocks it reads, to show how large one coarse cell is.
+    const blocks = new Map();
+    for (const r of hits) r.res.ticks.forEach((tk, i) => {
+      if (!tk.o) return;
+      const id = tk.c.join(',');
+      if (!blocks.has(id) || blocks.get(id).t > tc(i)) blocks.set(id, { c: tk.c, t: tc(i) });
+    });
+    const seen = new Set(blocks.keys());
+    for (const r of hits) {
+      if (!r.hi) continue;
+      r.res.ticks.forEach((tk, i) => {
+        const id = tk.c.join(',');
+        if (seen.has(id)) return;
+        seen.add(id);
+        blockLines(tk.c, DC.blockEmpty, 1.2, tc(i), T.f0, 0.12);
+      });
+    }
+    for (const { c, t } of blocks.values()) blockLines(c, DC.block, 1.3, t, T.f0, 0.3);
+  }
+
+  // Rays, grey until something samples them. They fire from the camera over T.fire.
+  const missLen = eye.length() + 0.9;
+  for (const r of rays) {
+    const tEnd = r.hit ? r.tf : missLen, NF = 12;
+    for (let i = 0; i < NF; i++) {
+      const a = (tEnd * i) / NF, b = (tEnd * (i + 1)) / NF, show = (T.fire * (i + 1)) / NF;
+      if (!r.hit) { line(r.W(a), r.W(b), DC.miss, wk(r), show); continue; }
+      if (a < r.tn) line(r.W(a), r.W(Math.min(b, r.tn)), DC.approach, 1.2 * wk(r), show);
+      if (b > r.tn) line(r.W(Math.max(a, r.tn)), r.W(b), DC.base, 1.8 * wk(r), show);
+    }
+  }
+  if (skip) {
+    // Coarse pass: the march front, gone once the pass ends.
+    for (const r of hits) {
+      const ticks = r.res.ticks;
+      let prev = r.tn;
+      ticks.forEach((tk, i) => {
+        if (tk.t > prev + 1e-7) line(r.W(prev), r.W(tk.t), DC.sweep, 2.6 * wk(r), tc(i), T.c1, 0);
+        prev = Math.max(prev, tk.t);
+      });
+      if (r.tf > prev + 1e-7) line(r.W(prev), r.W(r.tf), DC.sweep, 2.6 * wk(r), tc(ticks.length), T.c1, 0);
+    }
+    // Segments: drawn when their exit is found, faded once the fine pass starts.
+    for (const r of hits) r.res.segs.forEach((s, si) => {
+      line(r.W(Math.max(s.a, r.tn)), r.W(Math.min(s.b, r.tf)), DC.seg, 3.2 * wk(r), r.st[si].close, T.f0, 0.3);
+    });
+  }
+  // Fine pass: only the stretches it actually marches light up.
+  for (const r of hits) {
+    const fs = run(r).samples, segs = runSegs(r);
+    fs.forEach((s, m) => {
+      const first = m === 0 || fs[m - 1].seg !== s.seg;
+      const from = first ? Math.max(segs[s.seg].a, r.tn) : fs[m - 1].t;
+      if (s.t > from) line(r.W(from), r.W(s.t), DC.trace, 3.4 * wk(r), tfn(m));
+      const last = m === fs.length - 1 || fs[m + 1].seg !== s.seg;
+      const b = Math.min(segs[s.seg].b, r.tf);
+      if (last && run(r).term !== m && b > s.t) line(r.W(s.t), r.W(b), DC.trace, 3.4 * wk(r), tfn(m) + dt * 0.9);
+    });
+  }
+
+  // Dots: coarse samples, segment start and exit points, fine samples, termination, and each ray's current sample.
+  if (skip) {
+    for (const r of hits) r.res.ticks.forEach((tk, i) => dot(r.W(tk.t), tk.o ? DC.occ : DC.empty, r.hi ? 7 : 5, tc(i), T.f0, 0.16));
+    for (const r of hits) r.res.segs.forEach((s, si) => {
+      dot(r.W(Math.max(s.a, r.tn)), DC.mark, r.hi ? 11 : 8.5, r.st[si].open);
+      dot(r.W(Math.min(s.b, r.tf)), DC.mark, r.hi ? 11 : 8.5, r.st[si].close);
+    });
+  }
+  for (const r of hits) {
+    if (!r.hi && state.dbgRays !== 'one') continue;
+    run(r).samples.forEach((s, m) => dot(r.W(s.t), s.c ? [...s.c, 1] : DC.clear, s.c ? 6.5 : 4, tfn(m)));
+  }
+  for (const r of hits) if (run(r).term >= 0) dot(r.W(run(r).samples[run(r).term].t), DC.term, r.hi ? 14 : 11, tfn(run(r).term));
+  for (const r of hits) {
+    const ticks = r.res.ticks, fs = run(r).samples, hs = r.hi ? 10 : 7.5;
+    if (skip) ticks.forEach((tk, i) => dot(r.W(tk.t), DC.head, hs, tc(i), i + 1 < ticks.length ? tc(i + 1) : T.c1, 0));
+    fs.forEach((s, m) => dot(r.W(s.t), DC.head, hs, tfn(m), m + 1 < fs.length ? tfn(m + 1) : tfn(m) + dt, 0));
+  }
+  upload(skip ? sets.skip : sets.naive);
+}
+
+function capText(skip, ph) {
+  const grid = (a) => a.join(' × ');
+  if (ph === 'fire') return 'One ray per pixel leaves the main camera and crosses the volume box. Grey means nothing has sampled it yet.';
+  if (!skip) {
+    if (ph === 'fine') return `Every ray samples the full ${grid(dims)} volume from where it enters the box to where it leaves, empty space included. Only early termination stops it sooner.`;
+    return 'Yellow is all the full-resolution work: every ray from where it enters the box to where it turns opaque or leaves.';
+  }
+  if (ph === 'coarse') {
+    return state.traversal === 0
+      ? `The coarse pass samples only the ${grid(occC)} max mipmap, every ${state.coarseFactor.toFixed(2)}× block size. A green sample is an occupied block: it opens a segment one step back, and the next empty sample closes it.`
+      : `The coarse pass reads only the ${grid(occC)} max mipmap, stepping from one block boundary to the next, so every block the ray crosses is read once. An occupied block (green) opens a segment and the next empty block closes it.`;
+  }
+  if (ph === 'fine') return `The fine pass samples the full ${grid(dims)} volume, but only between each ray's start and exit points. Grey stretches are never sampled.`;
+  return 'Yellow is all the full-resolution work, only inside the segments. Pink dots mark early ray termination.';
+}
+const DEBUG_LEGEND = (() => {
+  const ln = (c, t) => `<span><i class="ln" style="background:${c}"></i>${t}</span>`;
+  const dt = (c, t) => `<span><i class="dt" style="background:${c}"></i>${t}</span>`;
+  return `${ln('#5c9eff', 'Coarse march')}${dt('#45d49b', 'Occupied block')}${dt('#8c99ad', 'Empty block')}${ln('#45d49b', 'Segment')}${ln('#ffd04d', 'Fine samples')}${ln('#9ea8b8', 'Not sampled')}${dt('#ff5c9a', 'Ray turned opaque')}`;
+})();
+
+function renderDebugImages(withMain) {
+  const u = matFine.uniforms;
+  u.uSplitX.value = 0;
+  // What the main camera sees, for its image plane: its blocks during the coarse pass, then the final image.
+  // Only redrawn when the main view or a setting changed, not when the debug camera moves.
+  if (withMain) {
+    setCamera(rtMain.width, rtMain.height, camera);
+    u.uOccMono.value = false;
+    u.uMode.value = u.uModeL.value = state.mode;
+    pass(state.mode === M.FINAL ? matFinal : matFine, rtMain);
+    u.uOccMono.value = true;
+    pass(matOcc, rtMainCoarse);
+    pvDirty = true;
+  }
+  // The volume from the debug camera, as the coarse pass sees it and at full resolution. Both halves share it.
+  setCamera(rtColor.width, rtColor.height, dbgCam);
+  u.uOccMono.value = true;
+  if (state.dbgVolume) pass(matOcc, rtColorCoarse);
+  u.uOccMono.value = false;
+  u.uMode.value = u.uModeL.value = state.dbgVolume ? M.FINAL : M.BG;
+  pass(state.dbgVolume ? matFinal : matFine, rtColor);
+}
+
+const fmtN = (v) => v.toLocaleString('en-GB');
+function setText(id, s) {
+  if (dbg.text[id] === s) return;
+  dbg.text[id] = s;
+  $(id).textContent = s;
+}
+function setHTML(id, s) {
+  if (dbg.text[id] === s) return;
+  dbg.text[id] = s;
+  $(id).innerHTML = s;
+}
+function setShown(id, on) {
+  const k = `${id}:shown`;
+  if (dbg.text[k] === on) return;
+  dbg.text[k] = on;
+  $(id).hidden = !on;
+}
+
+function syncDebug() {
+  const key = dbgKey();
+  if (key !== dbg.key) { dbg.key = key; buildDebug(); }
+  const T = dbg.T, t = dbg.time, dt = dbg.dt;
+  const taken = (t0) => (t < t0 ? 0 : Math.floor((t - t0) / dt + 1e-6) + 1);
+  const sofar = (cnt, t0) => { const k = taken(t0); return cnt.reduce((a, n) => a + Math.min(n, k), 0); };
+  const grid = (a) => a.join(' × ');
+
+  // Without skipping.
+  const phN = t < T.c0 ? 'fire' : t < T.n1 ? 'fine' : 'done';
+  setText('nTot', fmtN(sofar(dbg.cntN, T.n0)));
+  setHTML('nPh', `Reads the full <b>${grid(dims)}</b> voxels`);
+  setText('nCap', capText(false, phN));
+  setShown('nDone', phN === 'done');
+  setHTML('nDone', `<span class="lg">Done in </span>${fmtN(dbg.maxN)} ticks`);
+
+  // With skipping.
+  const phS = t < T.c0 ? 'fire' : t < T.c1 ? 'coarse' : t < T.f1 ? 'fine' : 'done';
+  const coarseNow = phS === 'fire' || phS === 'coarse';
+  const fineS = sofar(dbg.cntF, T.f0), coarseS = sofar(dbg.cntC, T.c0);
+  setText('sTot', fmtN(fineS + coarseS));
+  setHTML('sSplit', `<b class="y">${fmtN(fineS)}</b> fine + <b class="g">${fmtN(coarseS)}</b> coarse`);
+  if (dbg.text.sPhC !== coarseNow) { dbg.text.sPhC = coarseNow; $('sPh').className = `ph ${coarseNow ? 'c' : 'f'}`; }
+  setHTML('sPh', coarseNow ? `Coarse pass reads <b>${grid(occC)}</b> blocks` : `Fine pass reads <b>${grid(dims)}</b> voxels`);
+  setText('sCap', capText(true, phS));
+  setShown('sDone', phS === 'done');
+  setHTML('sDone', `<span class="lg">Done in </span>${fmtN(dbg.maxC + dbg.maxF)} ticks`);
+
+  const both = phN === 'done' && phS === 'done';
+  setShown('sRes', both && dbg.ratioTot > 0);
+  setHTML('sRes', `${dbg.ratioTot.toFixed(1)}× fewer samples in total<div class="sub">${dbg.ratio.toFixed(1)}× fewer fine samples</div>`);
+  setShown('nRes', false);
+
+  const all = Math.max(dbg.maxC + dbg.maxF, dbg.maxN);
+  setText('tick', t < T.c0 ? 'Firing rays' : `Tick ${fmtN(Math.min(all, taken(T.c0)))} of ${fmtN(all)}`);
+  $('dbgTime').value = String(Math.round((t / dbg.total) * 1000));
+}
+
+const vpNow = new THREE.Vector4();
+function compositeDebug() {
+  const T = dbg.T, t = dbg.time;
+  // The two-pass half shows the volume as the coarse pass sees it, as blocks, until its fine pass starts.
+  const a = T.f0 - 0.35, b = T.f0 + 0.1;
+  const wSkip = t <= a ? 1 : t >= b ? 0 : smooth((b - t) / (b - a));
+  dbgU.uTime.value = t;
+  dbgU.uPx.value = renderer.getPixelRatio();
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(0x07090b, 1);
+  renderer.clear();
+  renderer.setScissorTest(true);
+  for (const h of halves) {
+    renderer.setViewport(h.x, h.y, h.w, h.h);
+    renderer.setScissor(h.x, h.y, h.w, h.h);
+    renderer.getCurrentViewport(vpNow);
+    matBlit.uniforms.uOffset.value.set(vpNow.x, vpNow.y);
+    matBlit.uniforms.uScreen.value.set(vpNow.z, vpNow.w);
+    dbgU.uRes.value.set(vpNow.z, vpNow.w);
+    const w = h.skip ? wSkip : 0;
+    matImage.uniforms.uMix.value = w;
+    matBlit.uniforms.uFade.value = state.dbgVolume ? 0.72 : 1;
+    matBlit.uniforms.uMix.value = state.dbgVolume ? w : 0;
+    pass(matBlit, null);
+    renderer.render(scene3d, dbgCam);
+    sets.skip.lines.visible = sets.skip.pts.visible = h.skip;
+    sets.naive.lines.visible = sets.naive.pts.visible = !h.skip;
+    renderer.render(dbgScene, dbgCam);
+  }
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, view.clientWidth, view.clientHeight);
+  matBlit.uniforms.uOffset.value.set(0, 0);
+  matBlit.uniforms.uScreen.value.copy(drawSize);
+  matBlit.uniforms.uFade.value = 1;
+  matBlit.uniforms.uMix.value = 0;
+  // Label the main camera in both halves.
+  const v = camera.position.clone().project(dbgCam);
+  const on = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05;
+  for (const id of ['nCam', 'sCam']) {
+    setShown(id, on);
+    if (on) {
+      const el = $(id), hw = halves[0].w, hh = halves[0].h;
+      el.style.left = `${clampN(((v.x + 1) / 2) * hw, 52, hw - 52)}px`;
+      el.style.top = `${clampN(((1 - v.y) / 2) * hh, 34, hh)}px`;
+    }
+  }
+}
+
+// Clicking the main camera's image in either half picks the inspected ray.
+const raycaster = new THREE.Raycaster();
+const ndcNow = new THREE.Vector2();
+function imageHit(clientX, clientY) {
+  if (!dbg.T) return null;
+  const r = canvas.getBoundingClientRect();
+  const x = clientX - r.left, y = clientY - r.top;
+  const h = halves.find((q) => x >= q.x && x < q.x + q.w && y >= q.top && y < q.top + q.h);
+  if (!h) return null;
+  ndcNow.set(((x - h.x) / h.w) * 2 - 1, 1 - ((y - h.top) / h.h) * 2);
+  dbgCam.updateMatrixWorld();
+  raycaster.setFromCamera(ndcNow, dbgCam);
+  const hit = raycaster.intersectObject(imgMesh, false)[0];
+  return hit && hit.uv ? hit.uv : null;
+}
+function pickImage(clientX, clientY) {
+  const uv = imageHit(clientX, clientY);
+  if (!uv) return;
+  inspect = { fx: clamp01(uv.x), fy: clamp01(1 - uv.y) };
+  drawPreview();
+  overlayDirty = true;
+}
+
+// The main camera's image in the panel, with the row of rays drawn over it. Click or drag to move the row.
+const preview = $('preview');
+const pvImg = document.createElement('canvas');
+let pvBuf = null, pvDirty = false, pvReady = false;
+function readPreview() {
+  const w = rtMain.width, h = rtMain.height;
+  if (!pvBuf || pvBuf.length !== w * h * 4) pvBuf = new Uint8Array(w * h * 4);
+  renderer.readRenderTargetPixels(rtMain, 0, 0, w, h, pvBuf);
+  pvImg.width = w; pvImg.height = h;
+  const ctx = pvImg.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) img.data.set(pvBuf.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);   // WebGL rows run bottom-up
+  ctx.putImageData(img, 0, 0);
+  pvReady = true;
+  drawPreview();
+}
+function drawPreview() {
+  const dpr = window.devicePixelRatio || 1;
+  const W = preview.clientWidth, H = preview.clientHeight;
+  if (!W || !H) return;
+  if (preview.width !== Math.round(W * dpr) || preview.height !== Math.round(H * dpr)) { preview.width = Math.round(W * dpr); preview.height = Math.round(H * dpr); }
+  const ctx = preview.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#07090b';
+  ctx.fillRect(0, 0, W, H);
+  if (pvReady) ctx.drawImage(pvImg, 0, 0, W, H);
+  const rays = dbgPixels();
+  if (state.dbgRays === 'row') {
+    const y = inspect.fy * H;
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,208,77,0.85)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  for (const [fx, fy, hi] of rays) {
+    const x = fx * W, yy = fy * H;
+    ctx.beginPath();
+    ctx.arc(x, yy, hi ? 6 : 2.6, 0, Math.PI * 2);
+    if (hi) { ctx.lineWidth = 2.5; ctx.strokeStyle = '#0b0e12'; ctx.stroke(); ctx.lineWidth = 1.8; ctx.strokeStyle = '#ffffff'; ctx.stroke(); }
+    else { ctx.fillStyle = '#ffd04d'; ctx.fill(); }
+  }
+}
+const PV_NOTE = {
+  row: 'The main camera\'s image. Click or drag on it to move the row of rays; the ringed ray is drawn thicker in both views.',
+  grid: 'The main camera\'s image, with a grid of rays over all of it. Click or drag to choose the ringed ray, drawn thicker in both views.',
+  one: 'The main camera\'s image. Click or drag on it to choose the one ray traced.',
+};
+function setRays(mode) {
+  state.dbgRays = mode;
+  $('dbgRays').value = mode;
+  $('pvNote').textContent = PV_NOTE[mode];
+  drawPreview();
+  overlayDirty = true;
+}
+$('dbgRays').addEventListener('change', () => setRays($('dbgRays').value));
+$('dbgRays').value = state.dbgRays;
+$('pvNote').textContent = PV_NOTE[state.dbgRays];
+function setInspect(fx, fy) {
+  inspect = { fx: clampN(fx, 0.005, 0.995), fy: clampN(fy, 0.01, 0.99) };
+  drawPreview();
+  overlayDirty = true;
+}
+const pvAt = (e) => { const r = preview.getBoundingClientRect(); setInspect((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); };
+preview.addEventListener('pointerdown', (e) => { preview.setPointerCapture(e.pointerId); pvAt(e); });
+preview.addEventListener('pointermove', (e) => { if (preview.hasPointerCapture(e.pointerId)) pvAt(e); });
+preview.addEventListener('keydown', (e) => {
+  const d = { ArrowUp: [0, -0.02], ArrowDown: [0, 0.02], ArrowLeft: [-0.02, 0], ArrowRight: [0.02, 0] }[e.key];
+  if (!d) return;
+  e.preventDefault();
+  setInspect(inspect.fx + d[0], inspect.fy + d[1]);
+});
+new ResizeObserver(() => drawPreview()).observe(preview);
+
+function setPlaying(p) { dbg.playing = p; $('dbgPlay').textContent = p ? 'Pause' : 'Play'; }
+function togglePlay() {
+  if (!dbg.playing && dbg.T && dbg.time >= dbg.T.end - 0.05) dbg.time = 0;
+  setPlaying(!dbg.playing);
+  overlayDirty = true;
+}
+function setDebugCam(on) {
+  state.debugCam = on;
+  vTheta = vPhi = 0;
+  resize();
+  updateModeUI();
+  placeMarker();
+  invalidate();
+}
+
+// ---------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------
+for (const m of MODES) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.dataset.mode = m.id;
+  b.innerHTML = `<span></span><kbd>${MODES.indexOf(m) + 1}</kbd>`;
+  b.firstChild.textContent = m.label;
+  b.title = m.name;
+  b.addEventListener('click', () => setMode(m.id));
+  $(m.group).appendChild(b);
+}
+for (const d of DATASETS) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.dataset.ds = d.id;
+  b.textContent = d.label;
+  b.title = d.name;
+  b.addEventListener('click', () => selectDataset(d.id));
+  $('dsets').appendChild(b);
+}
+
+function setMode(id) { state.mode = id; updateModeUI(); invalidate(); }
+
+function updateModeUI() {
+  const m = modeById(state.mode);
+  for (const b of document.querySelectorAll('.modes button')) b.setAttribute('aria-pressed', String(Number(b.dataset.mode) === state.mode));
+  $('modeName').textContent = m.name;
+  $('modeDesc').textContent = m.desc;
+  const u = matFine.uniforms;
+  const rampHTML = (a, b) => `<div class="ramp"></div><div class="ramp-l"><span>${a}</span><span>${b}</span></div>`;
+  const chip = (c, t) => `<span><i style="background:${c}"></i>${t}</span>`;
+  const el = $('legend');
+  if (m.legend === 'fine') el.innerHTML = rampHTML('0', `${u.uMaxSamples.value} samples`);
+  else if (m.legend === 'coarse') el.innerHTML = rampHTML('0', `${u.uMaxCoarse.value} samples`);
+  else if (m.legend === 'skipped') el.innerHTML = rampHTML('0% skipped', '100%');
+  else if (m.legend === 'error') el.innerHTML = rampHTML('tiny', `${Math.round(100 / u.uDiffGain.value)}%+ off`);
+  else if (m.legend === 'segs') el.innerHTML = `<div class="chips">${chip('#3f8cff', '1')}${chip('#45d49b', '2')}${chip('#ffd04d', '3')}${chip('#ff8c33', '4')}${chip('#ff5c9a', 'merged')}</div>`;
+  else el.innerHTML = '';
+  const sm = splitModes();
+  $('divider').hidden = !sm;
+  if (sm) { $('labL').textContent = modeById(sm[0]).short; $('labR').textContent = modeById(sm[1]).short; }
+  $('split').disabled = !m.split || state.debugCam;
+  for (const b of $('viewpoint').children) b.setAttribute('aria-pressed', String((b.dataset.vp === '1') === state.debugCam));
+  $('modesNote').hidden = !state.debugCam;
+}
+
+function updateDatasetUI() {
+  const ds = dsetById(state.dataset);
+  for (const b of $('dsets').children) b.setAttribute('aria-pressed', String(b.dataset.ds === state.dataset));
+  $('dsetDesc').textContent = ds.desc;
+  $('fileBox').hidden = !ds.file;
+  $('dsName').textContent = ds.label;
+}
+// Each dataset uses its first preset's threshold and opacity.
+function applyPreset(i) {
+  const [, t, o] = dsetById(state.dataset).presets[i];
+  state.threshold = t;
+  state.opacity = o;
+  scheduleWire(); updateDerived(); invalidate();
+}
+function selectDataset(id) {
+  const ds = dsetById(id);
+  if (ds.file) {
+    // Show the loader; the current volume stays until a file is loaded.
+    for (const b of $('dsets').children) b.setAttribute('aria-pressed', String(b.dataset.ds === id));
+    $('dsetDesc').textContent = ds.desc;
+    $('fileBox').hidden = false;
+    $('tabData').open = true;
+    return;
+  }
+  state.dataset = id;
+  state.palette = ds.palette;
+  buildTF();
+  updateDatasetUI();
+  applyPreset(0);
+  regenerate();
+}
+
+function placeDivider() { $('divider').style.left = `${state.splitX * 100}%`; }
+const divider = $('divider');
+divider.addEventListener('pointerdown', (e) => { divider.setPointerCapture(e.pointerId); e.preventDefault(); });
+divider.addEventListener('pointermove', (e) => {
+  if (!divider.hasPointerCapture(e.pointerId)) return;
+  const r = view.getBoundingClientRect();
+  state.splitX = Math.min(0.95, Math.max(0.05, (e.clientX - r.left) / r.width));
+  placeDivider();
+  invalidate();
+});
+
+function bindRange(id, key, fmt, after) {
+  const el = $(id), val = $(id + 'Val');
+  el.value = state[key];
+  const show = () => { if (val) val.textContent = fmt(state[key]); };
+  show();
+  el.addEventListener('input', () => { state[key] = parseFloat(el.value); show(); if (after) after(); updateDerived(); invalidate(); });
+  return { set: (v) => { state[key] = v; el.value = v; show(); } };
+}
+function bindSelect(id, key, after) {
+  const el = $(id);
+  el.value = String(state[key]);
+  el.addEventListener('change', () => { state[key] = parseFloat(el.value); if (after) after(); updateDerived(); invalidate(); });
+}
+function bindCheck(id, key, after) {
+  const el = $(id);
+  el.checked = state[key];
+  el.addEventListener('change', () => { state[key] = el.checked; if (after) after(); updateDerived(); invalidate(); });
+}
+
+let wireTimer = 0;
+const scheduleWire = () => { clearTimeout(wireTimer); wireTimer = setTimeout(() => { rebuildWire(); invalidate(); }, 120); };
+
+bindSelect('block', 'block', () => { if (vol) { const ms = rebuildOccupancy(); $('status').textContent = `Mipmap rebuilt in ${ms.toFixed(0)} ms: ${occC.join(' × ')} blocks.`; } });
+bindCheck('wire', 'wire', rebuildWire);
+bindCheck('ert', 'ert');
+bindSelect('scale', 'scale', resize);
+bindCheck('split', 'split');
+for (const b of $('viewpoint').children) b.addEventListener('click', () => setDebugCam(b.dataset.vp === '1'));
+$('dbgPlay').addEventListener('click', togglePlay);
+bindSelect('dbgSpeed', 'dbgSpeed');
+$('dbgTime').addEventListener('input', () => {
+  if (!dbg.T) return;
+  dbg.time = (parseFloat($('dbgTime').value) / 1000) * dbg.total;
+  setPlaying(false);
+  overlayDirty = true;
+});
+setPlaying(dbg.playing);
+$('legend2').innerHTML = DEBUG_LEGEND;
+for (const d of document.querySelectorAll('details.tab')) {
+  try { const v = localStorage.getItem('ess-tab-' + d.id); if (v !== null) d.open = v === '1'; } catch (err) { /* storage blocked */ }
+  d.addEventListener('toggle', () => { try { localStorage.setItem('ess-tab-' + d.id, d.open ? '1' : '0'); } catch (err) { /* storage blocked */ } });
+}
+$('rawFile').addEventListener('change', () => {
+  const f = $('rawFile').files[0];
+  if (!f) return;
+  rawMsg(guessFromFile(f) ? `Size and type read from ${f.name}. Check them, then load.` : `Enter the size and voxel type of ${f.name}, then load.`);
+});
+$('loadRaw').addEventListener('click', loadRaw);
+view.addEventListener('dragover', (e) => { e.preventDefault(); view.classList.add('drop'); });
+view.addEventListener('dragleave', () => view.classList.remove('drop'));
+view.addEventListener('drop', (e) => {
+  e.preventDefault();
+  view.classList.remove('drop');
+  const f = e.dataTransfer && e.dataTransfer.files[0];
+  if (!f) return;
+  try { $('rawFile').files = e.dataTransfer.files; } catch (err) { /* older browsers */ }
+  selectDataset('file');
+  if (guessFromFile(f)) loadRaw();
+  else rawMsg(`Enter the size and voxel type of ${f.name}, then load.`);
+});
+
+window.addEventListener('keydown', (e) => {
+  if ((e.target.closest && e.target.closest('input, select, textarea')) || e.metaKey || e.ctrlKey || e.altKey) return;
+  // The main-camera views (keys 1-9, S for the split, D to leave the debug camera) are switched off for now.
+  if (e.key === ' ' && state.debugCam && !(e.target.closest && e.target.closest('button, summary'))) { e.preventDefault(); togglePlay(); return; }
+});
+
+// ---------------------------------------------------------------------------
+// Main loop: redraw only when something changed
+// ---------------------------------------------------------------------------
+let dirty = true, overlayDirty = false, mainDirty = true, lastNow = 0;
+const frames = [];
+function invalidate() { dirty = true; mainDirty = true; }
+new ResizeObserver(resize).observe(view);
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = lastNow ? Math.min(0.1, (now - lastNow) / 1000) : 0;
+  lastNow = now;
+  updateCamera(dt);
+  if (!vol) return;
+  if (state.debugCam && dbg.playing && dbg.T) {
+    dbg.time += dt * state.dbgSpeed;
+    if (dbg.time > dbg.total) dbg.time = 0;
+    overlayDirty = true;
+  }
+  if (dirty || overlayDirty) {
+    const full = dirty;
+    renderFrame(full);
+    if (full) mainDirty = false;
+    if (pvDirty) { pvDirty = false; readPreview(); }
+    dirty = overlayDirty = false;
+    $('loading').hidden = true;
+    frames.push(now);
+    while (frames.length && now - frames[0] > 1000) frames.shift();
+    $('sFps').textContent = frames.length > 5 ? `${frames.length} fps` : 'idle';
+  }
+}
+
+resize();
+updateCamera(0);
+updateModeUI();
+selectDataset(state.dataset);
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

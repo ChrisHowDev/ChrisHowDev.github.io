@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Real-Time Interactive Grass · Christopher Howell</title>
+<meta name="description" content="Technical write-up: interactive Bezier grass in WebGL. Length-preserving bending, noise-driven wind, a GPU deformation field for interaction, and the performance engineering around it.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme:dark;
+    --bg:#0b0d10; --panel:#12151a; --raise:#181c23; --line:#252b34;
+    --ink:#e8ecf1; --muted:#98a2b0; --dim:#6b7584; --body:#c9d0da;
+    --accent:#45d49b; --accent2:#ffd04d; --blue:#5aa0ff; --pink:#ff5c7a; --orange:#ffa24d;
+    --mono:"IBM Plex Mono", ui-monospace, Consolas, monospace;
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html { scroll-behavior:smooth; background:var(--bg); }
+  body { font:17px/1.7 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+  nav { position:sticky; top:0; z-index:10; background:rgba(11,13,16,.88); backdrop-filter:blur(10px); border-bottom:1px solid var(--line); }
+  nav .in { max-width:1160px; margin:0 auto; padding:0 24px; height:54px; display:flex; align-items:center; justify-content:space-between; gap:16px; font-size:14px; }
+  nav .in a { color:var(--muted); } nav .in a:hover { color:var(--ink); text-decoration:none; }
+  nav .in b { color:var(--ink); font-weight:600; }
+
+  .col { max-width:760px; margin:0 auto; padding:0 24px; }
+  .wide { max-width:1100px; margin:40px auto; padding:0 24px; }
+  header.top { padding:64px 0 28px; }
+  .eyebrow { font:500 13px var(--mono); color:var(--accent); text-transform:uppercase; letter-spacing:.05em; margin-bottom:14px; }
+  h1 { font-size:clamp(32px,4.6vw,48px); line-height:1.1; letter-spacing:-.025em; font-weight:600; }
+  .sub { font-size:19px; color:var(--body); margin-top:18px; }
+  .meta { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:10px; overflow:hidden; margin-top:28px; }
+  .meta div { background:var(--panel); padding:12px 16px; font-size:14px; color:var(--body); }
+  .meta b { display:block; font:500 11.5px var(--mono); color:var(--muted); text-transform:uppercase; letter-spacing:.05em; margin-bottom:2px; }
+  .meta strong { font:500 20px var(--mono); color:var(--ink); display:block; }
+  .cta { display:flex; gap:10px; flex-wrap:wrap; margin-top:24px; }
+  .btnl { display:inline-block; padding:9px 16px; border-radius:8px; background:var(--accent); color:#06110c; font-weight:500; font-size:14.5px; border:1px solid var(--accent); }
+  .btnl.g { background:var(--raise); color:var(--ink); border-color:var(--line); }
+  .btnl:hover { text-decoration:none; filter:brightness(1.08); }
+
+  .hero-media { display:grid; grid-template-columns:1.6fr 1fr; gap:12px; }
+  .hero-media img, .hero-media video { width:100%; height:100%; object-fit:cover; border-radius:10px; background:#000; display:block; }
+
+  .toc { border:1px solid var(--line); border-radius:10px; padding:16px 20px; background:var(--panel); margin:8px 0; font-size:15px; }
+  .toc b { font:500 12px var(--mono); color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  .toc ol { margin:8px 0 0 20px; color:var(--muted); display:grid; gap:2px; }
+
+  article h2 { font-size:28px; letter-spacing:-.02em; line-height:1.2; font-weight:600; margin:72px 0 16px; padding-top:8px; }
+  article h2 .n { font:500 15px var(--mono); color:var(--accent); margin-right:10px; vertical-align:3px; }
+  article h3 { font-size:20px; font-weight:600; letter-spacing:-.01em; margin:36px 0 10px; }
+  article p { color:var(--body); margin:0 0 18px; }
+  article ul, article ol { color:var(--body); margin:0 0 18px 22px; }
+  article li { margin-bottom:6px; }
+  strong { color:var(--ink); font-weight:600; }
+  code { font:0.86em var(--mono); background:var(--raise); border:1px solid var(--line); border-radius:4px; padding:1px 5px; color:#dfe5ec; }
+  pre { font:13.5px/1.6 var(--mono); background:#0e1116; border:1px solid var(--line); border-radius:10px; padding:16px 18px; overflow:auto; margin:0 0 22px; color:#d5dce5; }
+  pre code { background:none; border:0; padding:0; font-size:inherit; }
+  pre .c { color:#6f7b8b; } pre .k { color:#7fb4ff; }
+  .codecap { font:12px var(--mono); color:var(--dim); margin:-14px 0 22px; }
+  .eq { font:15px var(--mono); background:var(--panel); border-left:3px solid var(--accent); padding:12px 16px; margin:0 0 20px; color:var(--ink); border-radius:0 8px 8px 0; overflow-x:auto; }
+  .callout { border:1px solid var(--line); background:var(--panel); border-radius:10px; padding:16px 18px; margin:0 0 22px; font-size:15.5px; color:var(--body); }
+  .callout b { color:var(--accent2); font-weight:600; }
+
+  table.cmp { width:100%; border-collapse:collapse; font-size:14.5px; margin:0 0 24px; }
+  table.cmp th, table.cmp td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; color:var(--body); }
+  table.cmp th { font:500 12px var(--mono); color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  table.cmp td:first-child { color:var(--ink); font-weight:500; white-space:nowrap; }
+
+  .pipe { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px; margin:6px 0 26px; }
+  .pipe div { flex:1 1 140px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:13.5px; color:var(--body); }
+  .pipe div b { display:block; color:var(--ink); font-size:14px; font-weight:600; }
+  .pipe div.hl { border-color:rgba(69,212,155,.55); }
+
+  figure.fig { background:var(--panel); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  .fig-head { padding:14px 18px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; align-items:baseline; }
+  .fig-head b { font-weight:600; } .fig-head span { color:var(--muted); font-size:14px; }
+  .fig-body { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(250px,1fr); }
+  .fig-body canvas { display:block; width:100%; background:#000; touch-action:none; }
+  .side { padding:16px 18px; border-left:1px solid var(--line); display:flex; flex-direction:column; gap:12px; font-size:14px; color:var(--body); }
+  .stats { display:grid; grid-template-columns:1fr auto; gap:3px 12px; font-size:13.5px; }
+  .stats span { color:var(--muted); } .stats b { font:500 13.5px var(--mono); text-align:right; color:var(--ink); }
+  label.row { display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:13.5px; }
+  label.row input[type=range] { flex:1; max-width:150px; accent-color:var(--accent); }
+  label.row output { font:12.5px var(--mono); color:var(--muted); min-width:36px; text-align:right; }
+  input:focus-visible, button:focus-visible { outline:2px solid var(--accent2); outline-offset:2px; }
+  button { font:500 13.5px "IBM Plex Sans", sans-serif; color:var(--ink); background:var(--raise); border:1px solid var(--line); border-radius:7px; padding:7px 12px; cursor:pointer; min-height:34px; }
+  button:hover { border-color:#3c4552; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12.5px; color:var(--muted); }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+  figcaption { padding:12px 18px; border-top:1px solid var(--line); font-size:13.5px; color:var(--muted); }
+  .hint { font-size:13px; color:var(--muted); }
+
+  .refs { font-size:14.5px; } .refs li { color:var(--muted); }
+  footer { border-top:1px solid var(--line); margin-top:80px; padding:36px 0 64px; font-size:14.5px; color:var(--muted); }
+  footer .col { display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+
+  @media (max-width:860px) {
+    .fig-body { grid-template-columns:1fr; }
+    .side { border-left:0; border-top:1px solid var(--line); }
+    .hero-media { grid-template-columns:1fr; }
+    table.cmp td:first-child { white-space:normal; }
+  }
+</style>
+</head>
+<body>
+
+<nav><div class="in"><a href="index.html">← Christopher Howell</a><span><b>Interactive grass</b></span><a href="medical.html">Medical write-up →</a></div></nav>
+
+<header class="top col">
+  <div class="eyebrow">Write-up · Paper implementation</div>
+  <h1>Interactive Bezier grass in WebGL</h1>
+  <p class="sub">An implementation of Jahrmann &amp; Wimmer's Bezier grass, adapted to a browser with no compute shaders. Blades are bent by
+    scrolling noise wind and pushed by a GPU deformation field. Characters part the grass, and explosions flatten it and let it recover.</p>
+  <div class="meta">
+    <div><b>Vertices / blade</b><strong>11</strong></div>
+    <div><b>Triangles / blade</b><strong>9</strong></div>
+    <div><b>Instance data</b><strong>16 B</strong></div>
+    <div><b>Deform field</b><strong>512² RGBA16F</strong></div>
+  </div>
+  <div class="cta"><a class="btnl" href="grass.html">Run the live demo</a><a class="btnl g" href="#bezier">Jump to the blade model</a></div>
+</header>
+
+<div class="wide hero-media">
+  <video autoplay muted loop playsinline preload="metadata" poster="assets/grass-hero.jpg"><source src="assets/grass-demo.mp4" type="video/mp4"></video>
+  <img src="assets/grass-hero.jpg" alt="A small robot wading through a field of tall, wind-blown grass on rolling hills">
+</div>
+
+<div class="col">
+  <nav class="toc" aria-label="Contents"><b>Contents</b>
+    <ol>
+      <li><a href="#frame">What happens in a frame</a></li>
+      <li><a href="#bezier">The blade: a length-preserving Bezier curve</a></li>
+      <li><a href="#instancing">Geometry, instancing and culling</a></li>
+      <li><a href="#wind">Wind</a></li>
+      <li><a href="#shading">Shading a blade with no real thickness</a></li>
+      <li><a href="#deform">Interaction: the deformation field</a></li>
+      <li><a href="#perf">Performance engineering</a></li>
+      <li><a href="#paper">How this differs from the paper</a></li>
+    </ol>
+  </nav>
+</div>
+
+<article>
+<div class="col">
+
+<h2 id="frame"><span class="n">01</span>What happens in a frame</h2>
+<p>The renderer is <strong>stateless per blade</strong>: nothing about an individual blade is stored between frames. All motion is
+  recomputed in the vertex shader from the blade's root position, a hash of that position, the time and one shared texture. That
+  texture is the only persistent state, and it's what lets grass that was pushed over spring back slowly.</p>
+<div class="pipe">
+  <div><b>Simulate (CPU)</b>player, enemies, bombs, particles</div>
+  <div><b>Light budget</b>merge flashes, keep the strongest 3</div>
+  <div class="hl"><b>Deform pass</b>fullscreen quad: decay old field, stamp new pushes, ping-pong</div>
+  <div class="hl"><b>Grass draw</b>~140 instanced chunks, culled per chunk</div>
+  <div><b>Scene</b>terrain, sky, characters, fog, ACES</div>
+</div>
+
+<h2 id="bezier"><span class="n">02</span>The blade: a length-preserving Bezier curve</h2>
+<p>Each blade is a quadratic Bezier curve with a root <var>p₀</var>, a control point <var>p₁</var> above the root and a tip <var>p₂</var>.
+  Bending a blade means moving the tip sideways. If you only move the tip, though, a strongly bent blade gets <em>longer</em>, and in
+  a field that reads as grass stretching like rubber in the wind. After bending, the blade's length is corrected back to its rest
+  height <var>h</var>.</p>
+<p>A quadratic Bezier has no closed-form arc length that's cheap enough for a vertex shader. Jahrmann &amp; Wimmer use Gravesen's
+  estimate, which blends the chord length <var>L₀</var> and the control-polygon length <var>L₁</var>. For a curve of degree <var>n</var> = 2:</p>
+<div class="eq">L ≈ (2·L₀ + (n − 1)·L₁) / (n + 1) = (2·|p₂ − p₀| + |p₁ − p₀| + |p₂ − p₁|) / 3</div>
+<p>Then both control-polygon legs are scaled by <var>h / L</var>, which keeps the shape and fixes the length:</p>
+<pre><code><span class="k">void</span> MakePersistentLength(<span class="k">in</span> vec3 v0, <span class="k">inout</span> vec3 v1, <span class="k">inout</span> vec3 v2, <span class="k">in float</span> height) {
+  vec3 v01 = v1 - v0, v12 = v2 - v1;
+  <span class="k">float</span> L1 = length(v01) + length(v12);   <span class="c">// control polygon</span>
+  <span class="k">float</span> L0 = length(v2 - v0);             <span class="c">// chord</span>
+  <span class="k">float</span> L  = (2.0 * L0 + L1) / 3.0;        <span class="c">// Gravesen, degree 2</span>
+  <span class="k">float</span> k  = height / L;
+  v1 = v0 + v01 * k;
+  v2 = v1 + v12 * k;
+}</code></pre>
+<p class="codecap">From grass.html, the blade vertex shader.</p>
+<p>Figure 1 runs exactly this code on one blade. Turn the correction off to see the stretching, and compare the estimate against
+  the true arc length, which the figure integrates numerically.</p>
+</div>
+
+<div class="wide">
+<figure class="fig">
+  <div class="fig-head"><b>Figure 1: One blade, side view</b><span>Drag the canvas left and right to push the tip, or animate the wind</span></div>
+  <div class="fig-body">
+    <canvas id="bz" width="960" height="640" aria-label="Side view of one grass blade as a Bezier curve with its control polygon. A ghost blade shows the uncorrected curve."></canvas>
+    <div class="side">
+      <label class="row">Bend <input type="range" id="bBend" min="-3" max="3" step="0.01" value="1.2"><output id="oBend">1.20</output></label>
+      <label class="row"><span><input type="checkbox" id="bFix" checked> Length correction</span></label>
+      <label class="row"><span><input type="checkbox" id="bGhost" checked> Show uncorrected blade</span></label>
+      <label class="row"><span><input type="checkbox" id="bWind"> Animate wind (noise gusts)</span></label>
+      <label class="row"><span><input type="checkbox" id="bNorm" checked> Show normals</span></label>
+      <div class="stats">
+        <span>Rest height h</span><b>1.000</b>
+        <span>Flatten (smoothstep 1→3)</span><b id="bFl">–</b>
+        <span>Gravesen estimate L</span><b id="bEst">–</b>
+        <span>True arc length</span><b id="bTrue">–</b>
+        <span>Length error</span><b id="bErr">–</b>
+      </div>
+      <div class="legend">
+        <span><i style="background:var(--accent)"></i>blade</span>
+        <span><i style="background:var(--pink)"></i>uncorrected</span>
+        <span><i style="background:var(--accent2)"></i>control polygon</span>
+        <span><i style="background:var(--blue)"></i>normals</span>
+      </div>
+    </div>
+  </div>
+  <figcaption>Strong pushes do more than bend the tip: <code>flatten = smoothstep(1, 3, |bend|)</code> also pulls the tip down toward the
+    ground, so a blast lays blades flat instead of bending them into hooks. Since the length correction runs afterwards, a flattened blade still has its full length.</figcaption>
+</figure>
+</div>
+
+<div class="col">
+<p>Normals come from the curve itself. The derivative gives the tangent, and crossing it with the blade's sideways axis gives the normal:</p>
+<div class="eq">B′(t) = 2(1 − t)(p₁ − p₀) + 2t(p₂ − p₁) &nbsp;&nbsp; n = normalize(side × B′(t))</div>
+
+<h2 id="instancing"><span class="n">03</span>Geometry, instancing and culling</h2>
+<p>Every blade shares one tiny mesh: five tapered segments plus a tip, 11 vertices and 9 triangles. Vertex <code>position.y</code> is
+  the curve parameter <var>t</var> and <code>position.x</code> is the signed offset across the width, so the mesh is really just a
+  parameterisation that the shader maps onto each blade's curve.</p>
+<p>Each instance stores <strong>one <code>vec4</code></strong>: the root position on the terrain and one random number. Everything else
+  is derived in the shader by hashing the root position: height, facing angle, lean, colour variation and wind response. That keeps the
+  instance buffer at 16 bytes per blade (about 13 MB at the default density of 40 blades per m²) and moves the variation into ALU work, which is cheap.</p>
+<pre><code><span class="k">float</span> r2  = hash(inst.xz * 1.37 + 4.1);
+<span class="k">float</span> r3  = hash(inst.xz * 0.73 - 2.9);
+<span class="k">float</span> ang = hash(inst.xz * 2.11 + 9.7) * 6.2831853;      <span class="c">// facing</span>
+<span class="k">float</span> patchN = cnoise(inst.xz * 0.045) * 0.5 + 0.5;       <span class="c">// clumps of tall / dry grass</span>
+<span class="k">float</span> h = grassLength * (0.55 + 0.6 * r2) * (0.75 + 0.5 * patchN);
+h *= 1.0 - smoothstep(0.8, 1.0, length(inst.xz) / fieldRadius) * 0.7;   <span class="c">// thin out at the edge</span></code></pre>
+<p>The field is split into <strong>12 × 12 m chunks</strong>, each its own <code>InstancedBufferGeometry</code> with a hand-built bounding sphere.
+  three.js frustum-culls each chunk as a whole. The first version drew every blade in one instanced call and couldn't be culled at
+  all. Chunking costs a draw call per visible chunk but stops the GPU from processing blades outside the view. The sphere radius is padded to cover
+  the furthest a blade can bend out of its chunk, so blades never pop at the edge of the screen.</p>
+<p>Blades are scattered uniformly over a disc (<code>r = R·√u</code>, so density is even rather than bunched at the centre) with a wavy edge,
+  and placed on the terrain using the same <code>heightAt()</code> function the CPU uses for characters and the ground mesh.</p>
+
+<h2 id="wind"><span class="n">04</span>Wind</h2>
+<p>Wind is two octaves of Stefan Gustavson's classic Perlin noise, sampled at the blade root and scrolled along the wind direction. The low octave gives broad
+  gusts that roll across the field, and the high octave (3.7× frequency, scrolling twice as fast) adds turbulence on top. Each blade gets its own
+  response scale, a resting lean and a small high-frequency flutter, so neighbouring blades don't move in lockstep.</p>
+<pre><code>vec2 wp = inst.xz * turbulence - windDir * time * windSpeed;
+<span class="k">float</span> n1 = cnoise(wp);
+<span class="k">float</span> n2 = cnoise(wp * 3.7 - windDir * time * windSpeed * 2.0);
+<span class="k">float</span> gust = clamp(0.5 + 0.55 * n1, 0.0, 1.0) * 0.75 + (0.5 + 0.5 * n2) * 0.25;
+vec2 bend = windDir * gust * windStrength * (0.6 + 0.8 * r3);                       <span class="c">// gust</span>
+bend += (vec2(r2, r3) - 0.5) * 0.4;                                                 <span class="c">// rest lean</span>
+bend += vec2(sin(time * 2.3 + r1 * 40.0), cos(time * 1.9 + r2 * 40.0)) * 0.04 * windSpeed; <span class="c">// flutter</span>
+bend += (def.rg + def.ba) * pushStrength;                                           <span class="c">// interaction (§6)</span></code></pre>
+<p>Every force ends up as a single 2D <code>bend</code> vector, which is clamped to length 3 before building the curve. Because of that,
+  wind, characters and explosions combine by simply adding together, and the length correction keeps the result physically plausible
+  however they stack. The same noise also drives <strong>cloud shadows</strong>, scrolled at a much lower frequency, so the light and the
+  gusts appear to come from the same weather.</p>
+
+<h2 id="shading"><span class="n">05</span>Shading a blade with no real thickness</h2>
+<p>A blade is a flat ribbon, and lighting it with the true flat normal makes the field look like paper. Several cheap adjustments help:</p>
+<ul>
+  <li><strong>Rounded normals.</strong> The normal is tilted along the blade's width (<code>n + side · x · 1.4</code>), so each blade shades as if it
+    were curved across its width. This is the trick from <em>Ghost of Tsushima</em>, and it does most of the work of making the field read as 3D.</li>
+  <li><strong>Face the viewer.</strong> Blades are double-sided. The normal is flipped toward the camera, so back faces don't go black.</li>
+  <li><strong>Wrapped diffuse and a sky bias.</strong> <code>N·L · 0.6 + 0.4</code>, with the normal pulled 25% toward up, gives a soft canopy look.</li>
+  <li><strong>Height AO.</strong> Blade roots are darkened from 25% to full brightness by height, a stand-in for the field shadowing itself.</li>
+  <li><strong>Translucency.</strong> When looking toward the sun, <code>pow(V·−L, 3)</code> adds light that passes through the blade tips.</li>
+  <li><strong>Lights per vertex.</strong> Bomb and explosion point lights are evaluated in the <em>vertex</em> shader and interpolated. With 11 vertices per
+    blade that's far cheaper than per-pixel, and the blades are too thin for the difference to show.</li>
+</ul>
+<p>The demo's <em>Debug view</em> setting swaps the shading for the wind field, normals, the RGBA deformation field or a height gradient.
+  These views are how I checked each stage in isolation.</p>
+
+<h2 id="deform"><span class="n">06</span>Interaction: the deformation field</h2>
+<p>Without compute shaders there's nowhere to keep per-blade state, so the state lives in a texture laid over the field. Two half-float
+  RGBA render targets covering the grass area are <strong>ping-ponged</strong>: each frame a fullscreen pass reads last frame's field, decays it, writes
+  new pushes into the other target, and then the two swap.</p>
+<ul>
+  <li><strong>RG</strong>: the character layer, a signed world-space XZ push. Recovers fast, so footsteps fade within a few seconds.</li>
+  <li><strong>BA</strong>: the explosion layer, the same encoding. Recovers slowly, so blast craters linger.</li>
+</ul>
+<p>Decay is <code>exp(−dt · k)</code>, so recovery speed doesn't depend on frame rate. Each stamp pushes radially outward from its centre, and the new
+  value replaces the old one only if it's stronger (<em>max-wins</em>), rather than adding to it. That way a character standing still doesn't
+  keep pushing harder, and overlapping pushes don't grow without bound.</p>
+<pre><code><span class="k">for</span> (<span class="k">int</span> i = 0; i &lt; MAX_STAMPS; i++) {
+  <span class="k">if</span> (i &gt;= stampCount) <span class="k">break</span>;
+  vec4 s = stamps[i];                                   <span class="c">// x, z, radius, strength</span>
+  vec2 d = wp - s.xy;  <span class="k">float</span> dist = length(d);
+  <span class="k">float</span> f = 1.0 - smoothstep(s.z * 0.2, s.z, dist);
+  vec2 tg = (d / max(dist, 1e-4)) * f * s.w;            <span class="c">// outward push</span>
+  <span class="k">if</span> (dot(tg, tg) &gt; dot(v, v)) v = mix(v, tg, 0.85);    <span class="c">// max-wins, slightly softened</span>
+}</code></pre>
+<p>One pitfall: three.js switches the clear colour to the scene background every frame. Any non-zero clear colour would read as a
+  push in every channel of the field, so the targets are cleared explicitly to <code>(0,0,0,0)</code>, saving and restoring the renderer's
+  clear state around it. A data texture needs exact values, not whatever the renderer happens to default to.</p>
+</div>
+
+<div class="wide">
+<figure class="fig">
+  <div class="fig-head"><b>Figure 2: Deformation field from above</b><span>Move over the field to walk through it. Click for an explosion.</span></div>
+  <div class="fig-body">
+    <canvas id="df" width="960" height="640" aria-label="Top-down grass field. Moving the pointer pushes blades aside; clicking creates an explosion that flattens them, and both recover over time."></canvas>
+    <div class="side">
+      <label class="row">Recovery: characters <input type="range" id="dChar" min="0.05" max="4" step="0.01" value="1.2"><output id="oChar">1.20</output></label>
+      <label class="row">Recovery: explosions <input type="range" id="dBlast" min="0.02" max="2" step="0.01" value="0.25"><output id="oBlast">0.25</output></label>
+      <label class="row">Wind <input type="range" id="dWind" min="0" max="1.5" step="0.01" value="0.5"><output id="oWind">0.50</output></label>
+      <label class="row"><span><input type="checkbox" id="dShow"> Show the field (debug colours)</span></label>
+      <div class="btns" style="display:flex;gap:6px;flex-wrap:wrap"><button id="dBoom">Random explosion</button><button id="dClear">Clear field</button></div>
+      <div class="stats">
+        <span>Field resolution</span><b>96 × 64</b>
+        <span>Max |RG| (characters)</span><b id="dMaxC">0.00</b>
+        <span>Max |BA| (explosions)</span><b id="dMaxB">0.00</b>
+      </div>
+      <p class="hint">This is the same shader logic as the demo, ported to the CPU and run at low resolution: per-layer exponential decay,
+        radial max-wins stamps, explosions applied over their whole radius at once, and each layer clamped to length 3.</p>
+    </div>
+  </div>
+  <figcaption>In the debug colours, red and green are the signed character push (x, z) and blue is the strength of the explosion layer.
+    This matches the "Deform field" view in the live demo.</figcaption>
+</figure>
+</div>
+
+<div class="col">
+<h2 id="perf"><span class="n">07</span>Performance engineering</h2>
+<p>A lot of the work went into keeping frame times flat. Several of these changes came from hitches found while playing the game mode:</p>
+<h3>A light budget for the vertex shader</h3>
+<p>Point lights are looped over in the grass vertex shader, so each extra light costs one iteration on every blade vertex, and there are
+  millions of those per frame at the default density. A chain reaction of explosions could ask for a dozen lights at once. Flashes within 8 m of each other are now
+  <strong>merged</strong> into one intensity-weighted light, and only the <strong>3 strongest</strong> are sent to the shaders. The uniform array
+  stays at 8 and the loop exits early on <code>lightCount</code>.</p>
+<h3>Killing first-use hitches</h3>
+<ul>
+  <li><strong>Shader warm-up.</strong> <code>renderer.compile()</code> only visits visible objects, so the first bomb or enemy stalled a frame while
+    its program compiled. At load time, bombs are made visible and a throwaway enemy is added, everything is compiled, then both are hidden or removed again.</li>
+  <li><strong>Material pooling.</strong> Bombs come from a fixed pool with pre-built materials. Making a new material per bomb meant a
+    new program and a compile in the middle of gameplay.</li>
+  <li><strong>Prebuilt audio.</strong> The explosion's noise buffer is synthesised once. Bursts closer together than 70 ms collapse into a single louder sound.</li>
+</ul>
+<h3>Measuring it</h3>
+<p>Frame time is smoothed with an exponential moving average (α = 0.05). A performance overlay shows a frame-time graph with 60 and 30 fps lines, JS CPU time, draw calls, triangles, blade count and
+  render size. <code>renderer.info.autoReset</code> is off so the counts cover the whole frame, including the deformation pass.</p>
+
+<h2 id="paper"><span class="n">08</span>How this differs from the paper</h2>
+<p>Jahrmann &amp; Wimmer simulate each blade in a <strong>compute shader</strong> with persistent state. Forces act on the tip each
+  frame, and a validation step keeps the blade above the ground and the right length. The browser version keeps their curve model and
+  length correction but has to replace the simulation:</p>
+<table class="cmp">
+  <tr><th></th><th>Paper (Vulkan, compute)</th><th>This implementation (WebGL2)</th></tr>
+  <tr><td>Blade state</td><td>Per-blade control points, stored and updated each frame</td><td>Stateless: rebuilt in the vertex shader from hashes</td></tr>
+  <tr><td>Recovery</td><td>Spring force toward the rest pose</td><td>Exponential decay of a shared field texture</td></tr>
+  <tr><td>Collisions</td><td>Spheres tested per blade, writing into its state</td><td>Stamps written into a 512² field; blades read it</td></tr>
+  <tr><td>Wind</td><td>Analytic wind functions as a force</td><td>Two-octave scrolling Perlin noise as a bend offset</td></tr>
+  <tr><td>Culling</td><td>Per blade: orientation, frustum, distance, occlusion</td><td>Per 12 m chunk: frustum only</td></tr>
+  <tr><td>LOD</td><td>Hardware tessellation</td><td>Fixed 5-segment mesh, uniform density</td></tr>
+</table>
+<p>The main trade-off is <strong>resolution of state</strong>. A 512² field over a 160 m field is about 0.31 m per texel, so blades
+  closer together than that share one deformation value. You can't see that for footsteps and blasts. Something like a thin
+  trail from a dragged stick would need a finer field or the per-blade state that compute shaders allow.</p>
+
+<h3>Next steps</h3>
+<ul>
+  <li><strong>WebGPU port.</strong> Per-blade culling in a compute pass feeding an indirect draw, which allows distance and orientation culling as in the paper.</li>
+  <li><strong>Distance LOD.</strong> Fewer segments and wider, sparser blades in the distance, rather than a single global density.</li>
+  <li><strong>A camera-relative field.</strong> Scroll the deformation texture with the player, so the 512² budget always covers the area near the camera
+    and the field can be unbounded.</li>
+  <li><strong>Shadows.</strong> Characters casting onto the grass, probably as a cheap projected blob, since a real shadow map over 5M triangles is expensive in WebGL.</li>
+</ul>
+
+<h3>References</h3>
+<ol class="refs">
+  <li>K. Jahrmann, M. Wimmer. <em>Responsive Real-Time Grass Rendering for General 3D Scenes.</em> ACM SIGGRAPH Symposium on Interactive 3D Graphics and Games (I3D), 2017.</li>
+  <li>E. Wohllaib. <em>Procedural Grass in Ghost of Tsushima.</em> GDC 2021.</li>
+  <li>J. Gravesen. <em>Adaptive Subdivision and the Length and Energy of Bézier Curves.</em> Computational Geometry, 1997.</li>
+  <li>S. Gustavson. <em>webgl-noise</em> (classic Perlin noise in GLSL), 2011.</li>
+</ol>
+</div>
+</article>
+
+<footer><div class="col"><a href="index.html">← Back to portfolio</a><span><a href="grass.html">Live demo</a> · <a href="medical.html">Medical write-up</a></span></div></footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const smoothstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1]], add = (a, b) => [a[0] + b[0], a[1] + b[1]], mul = (a, k) => [a[0] * k, a[1] * k];
+const len = a => Math.hypot(a[0], a[1]);
+// cheap smooth 1D noise for gusts
+const vn = x => { const i = Math.floor(x), f = x - i, h = n => { const s = Math.sin(n * 127.1) * 43758.5453; return s - Math.floor(s); }; const u = f * f * (3 - 2 * f); return h(i) * (1 - u) + h(i + 1) * u; };
+
+/* ===================================================================
+   Figure 1: Bezier blade
+   =================================================================== */
+(() => {
+  const cv = $('bz'), ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height, S = 330, ox = W / 2, oy = H - 70;
+  const P = p => [ox + p[0] * S, oy - p[1] * S];
+  let bend = 1.2, t0 = performance.now();
+
+  function persist(p0, p1, p2, h) {
+    const v01 = sub(p1, p0), v12 = sub(p2, p1);
+    const L1 = len(v01) + len(v12), L0 = len(sub(p2, p0)), L = (2 * L0 + L1) / 3, k = h / L;
+    const q1 = add(p0, mul(v01, k));
+    return [q1, add(q1, mul(v12, k))];
+  }
+  const bez = (p0, p1, p2, t) => add(add(mul(p0, (1 - t) ** 2), mul(p1, 2 * (1 - t) * t)), mul(p2, t * t));
+  const dBez = (p0, p1, p2, t) => add(mul(sub(p1, p0), 2 * (1 - t)), mul(sub(p2, p1), 2 * t));
+  function arc(p0, p1, p2) { let s = 0, prev = p0; for (let i = 1; i <= 400; i++) { const q = bez(p0, p1, p2, i / 400); s += len(sub(q, prev)); prev = q; } return s; }
+  const gravesen = (p0, p1, p2) => (2 * len(sub(p2, p0)) + len(sub(p1, p0)) + len(sub(p2, p1))) / 3;
+
+  function ribbon(p0, p1, p2, fill, stroke) {
+    const L = [], R = [];
+    for (let i = 0; i <= 24; i++) {
+      const t = i / 24, c = bez(p0, p1, p2, t), tg = dBez(p0, p1, p2, t), l = len(tg) || 1;
+      const n = [-tg[1] / l, tg[0] / l], w = 0.045 * Math.pow(1 - t, 0.75);
+      L.push(P(add(c, mul(n, w)))); R.push(P(sub(c, mul(n, w))));
+    }
+    ctx.beginPath(); L.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); R.reverse().forEach(p => ctx.lineTo(...p)); ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke(); }
+  }
+
+  function draw() {
+    if ($('bWind').checked) {
+      const t = (performance.now() - t0) / 1000;
+      bend = (vn(t * 0.9) * 0.75 + vn(t * 3.3 + 17) * 0.25) * 3.2 - 0.4 + Math.sin(t * 2.3) * 0.06;
+      $('bBend').value = bend.toFixed(2);
+    }
+    $('oBend').textContent = bend.toFixed(2);
+    ctx.fillStyle = '#0a0d10'; ctx.fillRect(0, 0, W, H);
+    // ground + height reference
+    ctx.fillStyle = '#16210f'; ctx.fillRect(0, oy, W, H - oy);
+    ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.setLineDash([6, 8]); ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(ox, oy, S, Math.PI, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(255,255,255,.4)'; ctx.font = '20px IBM Plex Mono, monospace'; ctx.fillText('|p₂ − p₀| = h', ox + S * 0.72, oy - S * 0.74);
+
+    const h = 1, fl = smoothstep(1, 3, Math.abs(bend));
+    const p0 = [0, 0], p1 = [bend * h * 0.12, h], p2 = [bend * h, h * (1 - 0.7 * fl)];
+    let [q1, q2] = $('bFix').checked ? persist(p0, p1, p2, h) : [p1, p2];
+
+    if ($('bGhost').checked && $('bFix').checked) { ctx.globalAlpha = 0.85; ribbon(p0, p1, p2, null, '#ff5c7a'); ctx.globalAlpha = 1; }
+    ribbon(p0, q1, q2, '#3fae6a', '#45d49b');
+    // control polygon
+    ctx.strokeStyle = '#ffd04d'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 5]);
+    ctx.beginPath(); ctx.moveTo(...P(p0)); ctx.lineTo(...P(q1)); ctx.lineTo(...P(q2)); ctx.stroke(); ctx.setLineDash([]);
+    [[p0, 'p₀'], [q1, 'p₁'], [q2, 'p₂']].forEach(([p, l]) => {
+      const s = P(p); ctx.beginPath(); ctx.arc(s[0], s[1], 7, 0, 7); ctx.fillStyle = '#ffd04d'; ctx.fill();
+      ctx.fillStyle = '#ffd04d'; ctx.font = '500 22px IBM Plex Sans, sans-serif'; ctx.fillText(l, s[0] + 12, s[1] - 10);
+    });
+    if ($('bNorm').checked) {
+      ctx.strokeStyle = '#5aa0ff'; ctx.lineWidth = 2;
+      for (let i = 1; i <= 5; i++) {
+        const t = i / 6, c = bez(p0, q1, q2, t), tg = dBez(p0, q1, q2, t), l = len(tg);
+        const n = [-tg[1] / l, tg[0] / l], a = P(c), b = P(add(c, mul(n, 0.16)));
+        ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
+      }
+    }
+    const est = gravesen(p0, q1, q2), tru = arc(p0, q1, q2);
+    $('bFl').textContent = fl.toFixed(3);
+    $('bEst').textContent = est.toFixed(3);
+    $('bTrue').textContent = tru.toFixed(3);
+    const e = (tru - h) / h * 100;
+    $('bErr').textContent = (e >= 0 ? '+' : '') + e.toFixed(2) + '%';
+    $('bErr').style.color = Math.abs(e) < 1 ? 'var(--accent)' : Math.abs(e) < 5 ? 'var(--accent2)' : 'var(--pink)';
+  }
+
+  let raf = 0;
+  const loop = () => { draw(); raf = $('bWind').checked ? requestAnimationFrame(loop) : 0; };
+  $('bBend').oninput = e => { bend = +e.target.value; $('bWind').checked = false; draw(); };
+  ['bFix', 'bGhost', 'bNorm'].forEach(id => $(id).onchange = draw);
+  $('bWind').onchange = () => { if (!raf) loop(); };
+  let dragging = false;
+  cv.addEventListener('pointerdown', e => { dragging = true; cv.setPointerCapture(e.pointerId); move(e); });
+  cv.addEventListener('pointermove', e => dragging && move(e));
+  cv.addEventListener('pointerup', () => dragging = false);
+  function move(e) {
+    const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * W;
+    bend = Math.max(-3, Math.min(3, (x - ox) / S * 1.6)); $('bBend').value = bend; $('bWind').checked = false; draw();
+  }
+  draw();
+})();
+
+/* ===================================================================
+   Figure 2: deformation field (CPU port of the deform shader)
+   =================================================================== */
+(() => {
+  const cv = $('df'), ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height, FX = 96, FY = 64, CELL = W / FX;   // field texels
+  const MAXL = 3;
+  let read = new Float32Array(FX * FY * 4), write = new Float32Array(FX * FY * 4);
+  const stamps = [], rings = [];
+  let pointer = null, last = performance.now(), t = 0;
+
+  // blades: jittered grid, roots in canvas px
+  const blades = [];
+  for (let y = 0; y < 44; y++) for (let x = 0; x < 66; x++) {
+    const h = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453, r = h - Math.floor(h);
+    const h2 = Math.sin(x * 39.34 + y * 11.13) * 24634.6345, r2 = h2 - Math.floor(h2);
+    blades.push({ x: (x + 0.5 + (r - 0.5) * 0.8) * W / 66, y: (y + 0.5 + (r2 - 0.5) * 0.8) * H / 44, r, r2 });
+  }
+
+  function step(dt) {
+    const kc = Math.exp(-dt * +$('dChar').value), kb = Math.exp(-dt * +$('dBlast').value);
+    stamps.length = 0;
+    if (pointer) stamps.push([pointer.x / CELL, pointer.y / CELL, 4.5, 1.0]);
+    for (let j = 0; j < FY; j++) for (let i = 0; i < FX; i++) {
+      const o = (j * FX + i) * 4, px = i + 0.5, py = j + 0.5;
+      let vx = read[o] * kc, vy = read[o + 1] * kc, bx = read[o + 2] * kb, by = read[o + 3] * kb;
+      for (const s of stamps) {
+        const dx = px - s[0], dy = py - s[1], d = Math.hypot(dx, dy);
+        const f = 1 - smoothstep(s[2] * 0.2, s[2], d), tx = dx / Math.max(d, 1e-4) * f * s[3], ty = dy / Math.max(d, 1e-4) * f * s[3];
+        if (tx * tx + ty * ty > vx * vx + vy * vy) { vx += (tx - vx) * 0.85; vy += (ty - vy) * 0.85; }
+      }
+      for (const s of rings) {
+        const dx = px - s[0], dy = py - s[1], d = Math.hypot(dx, dy);
+        const f = 1 - smoothstep(s[2] * 0.45, s[2], d), tx = dx / Math.max(d, 1e-4) * f * s[3], ty = dy / Math.max(d, 1e-4) * f * s[3];
+        if (tx * tx + ty * ty > bx * bx + by * by) { bx = tx; by = ty; }
+      }
+      let l = Math.hypot(vx, vy); if (l > MAXL) { vx *= MAXL / l; vy *= MAXL / l; }
+      l = Math.hypot(bx, by); if (l > MAXL) { bx *= MAXL / l; by *= MAXL / l; }
+      write[o] = vx; write[o + 1] = vy; write[o + 2] = bx; write[o + 3] = by;
+    }
+    rings.length = 0;
+    [read, write] = [write, read];   // ping-pong
+  }
+
+  function sample(x, y) {                                  // bilinear, like a LinearFilter texture
+    const fx = Math.min(FX - 1.001, Math.max(0, x / CELL - 0.5)), fy = Math.min(FY - 1.001, Math.max(0, y / CELL - 0.5));
+    const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j, out = [0, 0, 0, 0];
+    for (let c = 0; c < 4; c++) {
+      const a = read[(j * FX + i) * 4 + c], b = read[(j * FX + i + 1) * 4 + c], d = read[((j + 1) * FX + i) * 4 + c], e = read[((j + 1) * FX + i + 1) * 4 + c];
+      out[c] = (a * (1 - u) + b * u) * (1 - v) + (d * (1 - u) + e * u) * v;
+    }
+    return out;
+  }
+
+  const fieldImg = ctx.createImageData(FX, FY), off = document.createElement('canvas'); off.width = FX; off.height = FY;
+  function draw() {
+    ctx.fillStyle = '#0d1a0a'; ctx.fillRect(0, 0, W, H);
+    let mc = 0, mb = 0;
+    for (let k = 0; k < FX * FY; k++) {
+      const c = Math.hypot(read[k * 4], read[k * 4 + 1]), b = Math.hypot(read[k * 4 + 2], read[k * 4 + 3]);
+      if (c > mc) mc = c; if (b > mb) mb = b;
+    }
+    $('dMaxC').textContent = mc.toFixed(2); $('dMaxB').textContent = mb.toFixed(2);
+    if ($('dShow').checked) {
+      for (let k = 0; k < FX * FY; k++) {
+        fieldImg.data[k * 4] = (read[k * 4] * 0.5 + 0.5) * 255;
+        fieldImg.data[k * 4 + 1] = (read[k * 4 + 1] * 0.5 + 0.5) * 255;
+        fieldImg.data[k * 4 + 2] = Math.min(1, Math.hypot(read[k * 4 + 2], read[k * 4 + 3])) * 255;
+        fieldImg.data[k * 4 + 3] = 255;
+      }
+      off.getContext('2d').putImageData(fieldImg, 0, 0);
+      ctx.imageSmoothingEnabled = true; ctx.globalAlpha = 0.85; ctx.drawImage(off, 0, 0, W, H); ctx.globalAlpha = 1;
+    }
+    const wind = +$('dWind').value, len = 15;
+    ctx.lineCap = 'round'; ctx.lineWidth = 2.2;
+    for (const b of blades) {
+      const g = vn(b.x * 0.006 - t * 0.9) * 0.75 + vn(b.y * 0.02 + b.x * 0.01 - t * 2.5) * 0.25;
+      const s = sample(b.x, b.y);
+      let bx = 0.8 * g * wind * (0.6 + 0.8 * b.r2) + (b.r - 0.5) * 0.4 + (s[0] + s[2]) * 1.3;
+      let by = 0.35 * g * wind * (0.6 + 0.8 * b.r2) + (b.r2 - 0.5) * 0.4 + (s[1] + s[3]) * 1.3;
+      const l = Math.hypot(bx, by); if (l > 3) { bx *= 3 / l; by *= 3 / l; }
+      const flat = smoothstep(1, 3, Math.min(l, 3));
+      const tipx = b.x + bx * len * 0.9, tipy = b.y + by * len * 0.9;
+      const shade = 0.45 + 0.35 * b.r + 0.25 * flat;
+      ctx.strokeStyle = `rgb(${(40 + 80 * flat) * shade | 0},${(150 + 60 * b.r) * shade | 0},${50 * shade | 0})`;
+      ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(tipx, tipy); ctx.stroke();
+    }
+    if (pointer) {
+      ctx.beginPath(); ctx.arc(pointer.x, pointer.y, 12, 0, 7); ctx.fillStyle = '#ffd04d'; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,208,77,.35)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(pointer.x, pointer.y, 4.5 * CELL, 0, 7); ctx.stroke();
+    }
+  }
+
+  let visible = true;
+  new IntersectionObserver(es => { visible = es[0].isIntersecting; if (visible) last = performance.now(); }).observe(cv);
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (visible) { t += dt; step(dt); draw(); }
+    requestAnimationFrame(frame);
+  }
+  const pos = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; };
+  cv.addEventListener('pointermove', e => pointer = pos(e));
+  cv.addEventListener('pointerleave', () => pointer = null);
+  cv.addEventListener('pointerdown', e => { const p = pos(e); rings.push([p.x / CELL, p.y / CELL, 13, 2.6]); });
+  $('dBoom').onclick = () => rings.push([8 + Math.random() * (FX - 16), 8 + Math.random() * (FY - 16), 13, 2.6]);
+  $('dClear').onclick = () => { read.fill(0); write.fill(0); };
+  [['dChar', 'oChar'], ['dBlast', 'oBlast'], ['dWind', 'oWind']].forEach(([i, o]) => { const f = () => $(o).textContent = (+$(i).value).toFixed(2); $(i).oninput = f; f(); });
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
