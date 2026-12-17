@@ -423,21 +423,22 @@ const PALETTES = {
 };
 
 // Datasets: real CT scans from the Open SciVis Datasets collection (klacansky.com/open-scivis-datasets),
-// stored as gzipped uint8 voxels and decompressed in the browser.
+// stored as gzipped uint8 voxels inside a script file (so the page also works when opened
+// straight from disk, where fetch() is blocked) and decompressed in the browser.
 const DATASETS = [
-  { id: 'head', label: 'Head CT', name: 'Head CT (Visible Male)', palette: 'head', url: 'assets/volumes/vis_male_128x256x256_uint8.raw.gz',
-    dims: [128, 256, 256], spacing: [1.578, 0.996, 1.008], orient: { perm: [0, 2, 1], flip: [false, true, false] },
-    desc: 'CT of a male head from the Visible Human Project: skull, jaw, spine and soft tissue. National Library of Medicine.',
-    presets: [['Skull', 0.36, 1], ['Skin and skull', 0.2, 0.6], ['Dense bone', 0.5, 1]] },
-  { id: 'vessels', label: 'Angiogram', name: 'Cerebral angiogram (aneurysm)', palette: 'angio', url: 'assets/volumes/aneurism_256x256x256_uint8.raw.gz',
+  { id: 'vessels', label: 'Angiogram', name: 'Cerebral angiogram (aneurysm)', palette: 'angio', url: 'assets/volumes/aneurism_256x256x256_uint8.js',
     dims: [256, 256, 256], spacing: [1, 1, 1],
     desc: 'Rotational X-ray angiogram of the arteries in half a head, with an aneurysm. Over 99% of the box is empty, so skipping pays off most here. Philips Research, Hamburg.',
     presets: [['Vessels', 0.3, 1], ['Large vessels', 0.6, 1], ['Faint vessels', 0.12, 1]] },
-  { id: 'foot', label: 'Foot', name: 'Foot CT', palette: 'foot', url: 'assets/volumes/foot_256x256x256_uint8.raw.gz',
+  { id: 'head', label: 'Head CT', name: 'Head CT (Visible Male)', palette: 'head', url: 'assets/volumes/vis_male_128x256x256_uint8.js',
+    dims: [128, 256, 256], spacing: [1.578, 0.996, 1.008], orient: { perm: [0, 2, 1], flip: [false, true, false] },
+    desc: 'CT of a male head from the Visible Human Project: skull, jaw, spine and soft tissue. National Library of Medicine.',
+    presets: [['Skull', 0.36, 1], ['Skin and skull', 0.2, 0.6], ['Dense bone', 0.5, 1]] },
+  { id: 'foot', label: 'Foot', name: 'Foot CT', palette: 'foot', url: 'assets/volumes/foot_256x256x256_uint8.js',
     dims: [256, 256, 256], spacing: [1, 1, 1],
     desc: 'Rotational X-ray scan of a human foot, with bone inside soft tissue. Philips Research, Hamburg.',
     presets: [['Bones', 0.4, 1], ['Bone and skin', 0.12, 0.6], ['Soft tissue', 0.06, 0.4]] },
-  { id: 'bonsai', label: 'Bonsai', name: 'Bonsai tree CT', palette: 'bonsai', url: 'assets/volumes/bonsai_256x256x256_uint8.raw.gz',
+  { id: 'bonsai', label: 'Bonsai', name: 'Bonsai tree CT', palette: 'bonsai', url: 'assets/volumes/bonsai_256x256x256_uint8.js',
     dims: [256, 256, 256], spacing: [1, 1, 1],
     desc: 'CT scan of a real bonsai: thin leaves and branches over a dense pot, with lots of empty space between. S. Roettger, University of Stuttgart.',
     presets: [['Tree and pot', 0.15, 1], ['Branches', 0.28, 1], ['Everything', 0.06, 0.6]] },
@@ -449,7 +450,7 @@ const dsetById = (id) => DATASETS.find((d) => d.id === id);
 
 const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const state = {
-  dataset: 'head', palette: 'ct', mode: 0, split: false, splitX: 0.5, block: 8, traversal: 1, coarseFactor: 0.5,
+  dataset: 'vessels', palette: 'angio', mode: 0, split: false, splitX: 0.5, block: 8, traversal: 1, coarseFactor: 0.5,
   fineVox: 0.5, threshold: 0.55, opacity: 1.0, shade: true, ert: true, jitter: true, scale: 0.75, wire: false,
   debugCam: true, dbgRays: 'row', dbgSpeed: 1, dbgVolume: true, moveMain: false,
 };
@@ -1031,17 +1032,21 @@ let genToken = 0;
 const volCache = new Map();
 async function fetchVolume(ds) {
   if (volCache.has(ds.id)) return volCache.get(ds.id);
-  const res = await fetch(ds.url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const total = Number(res.headers.get('content-length')) || 0;
-  // Count compressed bytes for the progress text, then gunzip as the data streams in.
-  let got = 0;
-  const counted = res.body.pipeThrough(new TransformStream({ transform(chunk, ctl) {
-    got += chunk.byteLength;
-    if (total) showLoading(`Loading ${ds.name}… ${Math.round(100 * got / total)}%`);
-    ctl.enqueue(chunk);
-  } }));
-  const buf = await new Response(counted.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  if (!window.VOLUMES || !window.VOLUMES[ds.id]) {
+    await new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = ds.url;
+      el.onload = resolve;
+      el.onerror = () => reject(new Error('file not found'));
+      document.head.appendChild(el);
+    });
+  }
+  const b64 = window.VOLUMES && window.VOLUMES[ds.id];
+  if (!b64) throw new Error('no data in ' + ds.url);
+  delete window.VOLUMES[ds.id];
+  const bin = atob(b64), gz = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) gz[i] = bin.charCodeAt(i);
+  const buf = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
   const data = new Uint8Array(buf);
   if (data.length !== ds.dims[0] * ds.dims[1] * ds.dims[2]) throw new Error('unexpected size');
   const v = reorient(data, ds.dims, ds.spacing, ds.orient);
