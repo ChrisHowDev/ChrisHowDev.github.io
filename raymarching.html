@@ -298,6 +298,13 @@ ol.steps li { margin: 8px 0; line-height: 1.45; }
     <div class="tabbody">
       <div class="dsets" id="dsets"></div>
       <p id="dsetDesc"></p>
+      <div id="orbBox" hidden>
+        <div class="row">
+          <label for="orbGap">Gap between the orbs</label><span class="val" id="orbGapVal"></span>
+          <input type="range" id="orbGap" min="0" max="200" step="10">
+        </div>
+        <p class="note" id="orbInfo"></p>
+      </div>
       <div id="fileBox" hidden>
         <input type="file" id="rawFile" accept=".raw,.dat,.bin,.vol">
         <div class="dims">
@@ -405,6 +412,7 @@ const PALETTES = {
     [0.00, 0.80, 0.52, 0.42, 0.02], [0.30, 0.86, 0.58, 0.48, 0.03], [0.34, 0.90, 0.80, 0.70, 0.9], [0.45, 0.95, 0.91, 0.82, 2.0], [1.00, 1.00, 0.98, 0.94, 2.6]] },
   foot: { name: 'CT: soft tissue, bone', pts: [
     [0.00, 0.82, 0.50, 0.42, 0.02], [0.28, 0.88, 0.58, 0.48, 0.05], [0.36, 0.92, 0.84, 0.72, 1.0], [0.55, 0.96, 0.93, 0.85, 2.2], [1.00, 1.00, 0.98, 0.94, 2.6]] },
+  orbs: { name: 'Orbs', pts: [[0.00, 0.30, 0.65, 0.95, 0.6], [0.60, 0.45, 0.80, 1.00, 1.6], [1.00, 0.85, 0.95, 1.00, 2.4]] },
   angio: { name: 'Angiogram: contrast-filled vessels', pts: [
     [0.00, 0.60, 0.10, 0.10, 0.2], [0.30, 0.82, 0.22, 0.18, 1.2], [0.70, 0.96, 0.60, 0.48, 2.2], [1.00, 1.00, 0.92, 0.85, 2.8]] },
   bonsai: { name: 'Botanical: leaves, wood, pot', pts: [
@@ -442,6 +450,9 @@ const DATASETS = [
     dims: [256, 256, 256], spacing: [1, 1, 1],
     desc: 'CT scan of a real bonsai: thin leaves and branches over a dense pot, with lots of empty space between. S. Roettger, University of Stuttgart.',
     presets: [['Tree and pot', 0.15, 1], ['Branches', 0.28, 1], ['Everything', 0.06, 0.6]] },
+  { id: 'orbs', label: 'Two orbs (scale test)', name: 'Two orbs, scale test', palette: 'orbs', synthetic: true,
+    desc: 'A synthetic test: two semi-transparent 20 cm orbs, one behind the other as seen from the main camera, at 1 cm voxels. Widen the gap and the volume grows to fit them, adding only empty space. A naive march pays for every extra voxel; two-pass only adds a few cheap coarse steps.',
+    presets: [['Orbs', 0.3, 0.25]] },
   { id: 'file', label: 'Your .raw file', name: 'Your volume', palette: 'grey', file: true,
     desc: 'Load a raw volume from disk, for example one of the Open SciVis datasets.',
     presets: [['Low', 0.12, 0.6], ['Medium', 0.3, 1], ['High', 0.55, 1]] },
@@ -450,7 +461,7 @@ const dsetById = (id) => DATASETS.find((d) => d.id === id);
 
 const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const state = {
-  dataset: 'vessels', palette: 'angio', mode: 0, split: false, splitX: 0.5, block: 8, traversal: 1, coarseFactor: 0.5,
+  orbGap: 200, dataset: 'vessels', palette: 'angio', mode: 0, split: false, splitX: 0.5, block: 8, traversal: 1, coarseFactor: 0.5,
   fineVox: 0.5, threshold: 0.55, opacity: 1.0, shade: true, ert: true, jitter: true, scale: 0.75, wire: false,
   debugCam: true, dbgRays: 'row', dbgSpeed: 1, dbgVolume: true, moveMain: false,
 };
@@ -1070,10 +1081,57 @@ function reorient(src, d, sp, o) {
   }
   return { data: out, dims: od, spacing: osp };
 }
+// Scale test: two orbs of fixed physical size (20 cm across) at a fixed voxel size (1 cm), gapCm apart,
+// one behind the other as seen from the main camera. The volume is a cube just big enough to hold both, like a scan
+// whose field of view widens to fit them, so a wider gap only adds empty space.
+const ORB_VOX = 1, ORB_R = 10, ORB_M = 6;  // cm per voxel, orb radius and margin in voxels
+// Orb centres in world units (the box is centred on the origin with its largest side 1 long). Each sits on the
+// main camera's starting ray through the default debug row, so the rays shown in the race cross both orbs and the gap.
+function orbCentresWorld(sepW) {
+  const cam = new THREE.PerspectiveCamera(38, 1.5, 0.01, 50);
+  cam.position.set(0.95, 0.3, -1.35);
+  cam.lookAt(0, 0, 0);
+  cam.updateMatrixWorld();
+  const dist = cam.position.length(), ndcY = 1 - 2 * 0.42;
+  return [[-0.12, -1], [0.12, 1]].map(([ndcX, side]) => {
+    const dir = new THREE.Vector3(ndcX, ndcY, 0.5).unproject(cam).sub(cam.position).normalize();
+    return cam.position.clone().addScaledVector(dir, dist + side * sepW / 2);
+  });
+}
+function genOrbs(gapCm) {
+  const R = ORB_R, M = ORB_M, sep = 2 * R + Math.round(gapCm / ORB_VOX);  // centre-to-centre distance, voxels
+  // The cube's side N depends on where the orbs land, which depends on N: a few rounds settle it.
+  let N = 4 * R + 2 * M, cw;
+  for (let k = 0; k < 6; k++) {
+    cw = orbCentresWorld(sep / N);
+    const m = Math.max(...cw.flatMap((p) => [Math.abs(p.x), Math.abs(p.y), Math.abs(p.z)]));
+    N = Math.ceil(2 * (m * N + R + M));
+  }
+  const data = new Uint8Array(N * N * N);
+  const centres = cw.map((p) => [(p.x + 0.5) * N, (p.y + 0.5) * N, (p.z + 0.5) * N]);
+  for (const [cx, cy, cz] of centres) {
+    const lo = (v) => Math.max(0, Math.floor(v - R - 2)), hi = (v) => Math.min(N - 1, Math.ceil(v + R + 2));
+    for (let z = lo(cz); z <= hi(cz); z++) for (let y = lo(cy); y <= hi(cy); y++) for (let x = lo(cx); x <= hi(cx); x++) {
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy, z + 0.5 - cz);
+      // Dense core fading to a soft 2-voxel edge.
+      const v = Math.round(255 * clamp01((R - d) / 2) * (0.55 + 0.4 * clamp01(1 - d / R)));
+      const i = x + N * (y + N * z);
+      if (v > data[i]) data[i] = v;
+    }
+  }
+  return { data, dims: [N, N, N] };
+}
 async function regenerate() {
   const ds = dsetById(state.dataset);
   if (ds.file) return;
   const token = ++genToken;
+  if (ds.synthetic) {
+    const g = genOrbs(state.orbGap), d = g.dims;
+    const fill = (100 * (2 * (4 / 3) * Math.PI * ORB_R ** 3) / (d[0] * d[1] * d[2])).toFixed(2);
+    $('orbInfo').textContent = `Box: ${d.join(' × ')} voxels (${d[0] * ORB_VOX} cm on each side). The orbs fill ${fill}% of it.`;
+    setVolume(g.data, d, `Two orbs, ${state.orbGap} cm apart`, `Two orbs ${state.orbGap} cm apart: ${d.join(' × ')} voxels`);
+    return;
+  }
   showLoading(`Loading ${ds.name}…`);
   await nextFrame();
   const t0 = performance.now();
@@ -1992,7 +2050,7 @@ function syncDebug() {
 
   const both = phN === 'done' && phS === 'done';
   setShown('sRes', both && dbg.ratioTot > 0);
-  setHTML('sRes', `${dbg.ratioTot.toFixed(1)}× fewer samples in total<div class="sub">${dbg.ratio.toFixed(1)}× fewer fine samples</div>`);
+  setHTML('sRes', `${dbg.ratioTot.toFixed(1)}× fewer samples in total<div class="sub">${dbg.ratio ? `${dbg.ratio.toFixed(1)}× fewer fine samples` : 'no fine samples needed'}</div>`);
   setShown('nRes', false);
 
   const all = Math.max(dbg.maxC + dbg.maxF, dbg.maxN);
@@ -2212,6 +2270,7 @@ function updateDatasetUI() {
   for (const b of $('dsets').children) b.setAttribute('aria-pressed', String(b.dataset.ds === state.dataset));
   $('dsetDesc').textContent = ds.desc;
   $('fileBox').hidden = !ds.file;
+  $('orbBox').hidden = !ds.synthetic;
   $('dsName').textContent = ds.label;
 }
 // Each dataset uses its first preset's threshold and opacity.
@@ -2268,6 +2327,12 @@ function bindCheck(id, key, after) {
   el.checked = state[key];
   el.addEventListener('change', () => { state[key] = el.checked; if (after) after(); updateDerived(); invalidate(); });
 }
+
+let orbTimer = 0;
+bindRange('orbGap', 'orbGap', (v) => (v >= 100 ? `${(v / 100).toFixed(1)} m` : `${v} cm`), () => {
+  clearTimeout(orbTimer);
+  orbTimer = setTimeout(() => { if (dsetById(state.dataset).synthetic) regenerate(); }, 60);
+});
 
 let wireTimer = 0;
 const scheduleWire = () => { clearTimeout(wireTimer); wireTimer = setTimeout(() => { rebuildWire(); invalidate(); }, 120); };
